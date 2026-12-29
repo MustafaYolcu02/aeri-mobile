@@ -54,6 +54,7 @@ import io.github.grapedjuice.ytmrs.link.LinkAddress
 import io.github.grapedjuice.ytmrs.link.LinkCaps
 import io.github.grapedjuice.ytmrs.link.LinkException
 import io.github.grapedjuice.ytmrs.link.LinkFail
+import io.github.grapedjuice.ytmrs.link.LinkRelay
 import io.github.grapedjuice.ytmrs.player.link.ComputerState
 import io.github.grapedjuice.ytmrs.player.link.FoundComputer
 import io.github.grapedjuice.ytmrs.player.link.LinkNow
@@ -112,6 +113,7 @@ private fun ComputerPage(model: AppModel) {
         Note(stringResource(R.string.link_page_note))
         for (c in now.computers) key(c.computer.id) { ComputerGroup(model, c) }
         if (now.computers.isNotEmpty()) Note(stringResource(R.string.link_syncs_note))
+        RelayGroup(link)
         PairGroup(link, now, network)
     }
 }
@@ -127,13 +129,15 @@ private fun ComputerGroup(model: AppModel, c: ComputerState) {
     val sources by model.services.sources.list.list.collectAsState()
     val keep by model.services.listening.keep.collectAsState()
     Group(name) {
-        val status = if (c.on) R.string.link_connected else if (c.trying) R.string.link_connecting else R.string.link_off
+        val status = if (c.on) (if (c.viaRelay) R.string.link_connected_relay else R.string.link_connected) else if (c.trying) R.string.link_connecting else R.string.link_off
         val trouble = computerTrouble(c).takeIf { !c.on && !c.trying }
-        Service(stringResource(status), if (c.on) computerLine(c) else trouble ?: addresses.joinToString()) {
+        Service(stringResource(status), if (c.on) computerLine(c) else trouble ?: addresses.joinToString().ifEmpty { LinkRelay.formatDesktopId(id) }) {
             when {
                 c.on -> SheetButton(stringResource(R.string.play_on), filled = true, enabled = true) { ui.openPlayOn() }
                 c.trying -> {}
-                c.trouble == LinkFail.Unpaired -> SheetButton(stringResource(R.string.link_pair_do), filled = true, enabled = true) { ui.openPairing(name, id, addresses) }
+                c.trouble == LinkFail.Unpaired -> SheetButton(stringResource(R.string.link_pair_do), filled = true, enabled = true) {
+                    if (link.relayUrl.value.isNotBlank()) ui.openPairing(name, id, addresses, id) else ui.openPairing(name, id, addresses)
+                }
                 else -> SheetButton(stringResource(R.string.link_try_again), filled = false, enabled = true) { link.look() }
             }
         }
@@ -205,6 +209,34 @@ private val KINDS = listOf(
     LinkCaps.SETTINGS to R.string.link_kind_settings,
 )
 
+@Composable
+private fun RelayGroup(link: LinkSession) {
+    val ui = LocalUi.current
+    val current by link.relayUrl.collectAsState()
+    val field = rememberTextFieldState(current)
+    var invalid by remember { mutableStateOf(false) }
+    LaunchedEffect(current) { field.edit { replace(0, length, current) } }
+    Group(stringResource(R.string.link_relay_title)) {
+        Note(stringResource(R.string.link_relay_note))
+        val label = stringResource(R.string.link_relay_url)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, color = Ytm.dim, style = tight(12.5.sp, FontWeight.SemiBold), modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
+                Box(Modifier.fillMaxWidth().fieldBox(high = 48.dp, side = 14.dp), contentAlignment = Alignment.CenterStart) {
+                    if (field.text.isEmpty()) Text(stringResource(R.string.link_relay_hint), color = Ytm.faint, fontSize = 14.sp, maxLines = 1)
+                    BasicTextField(state = field, lineLimits = TextFieldLineLimits.SingleLine, textStyle = TextStyle(fontFamily = uiFont, color = Ytm.text, fontSize = 14.sp), cursorBrush = SolidColor(Ytm.accent), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done), modifier = Modifier.fillMaxWidth().semantics { contentDescription = label })
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
+            if (current.isNotEmpty()) SheetButton(stringResource(R.string.link_relay_clear), filled = false, enabled = true) { link.setRelayUrl(""); invalid = false; ui.toast(ui.string(R.string.link_relay_saved)) }
+            Spacer(Modifier.width(8.dp))
+            SheetButton(stringResource(R.string.link_relay_save), filled = true, enabled = true) { if (link.setRelayUrl(field.text.toString())) { invalid = false; ui.toast(ui.string(R.string.link_relay_saved)) } else invalid = true }
+        }
+        if (invalid) PairTrouble(stringResource(R.string.link_relay_invalid), Modifier.padding(start = 18.dp, bottom = 10.dp))
+    }
+}
+
 /** The computers that say they are there, and a field for the address of one that isn't found. */
 @Composable
 private fun PairGroup(link: LinkSession, now: LinkNow, network: LocalNetwork) {
@@ -268,12 +300,21 @@ private fun TypedAddress(network: LocalNetwork) {
     var waiting by remember { mutableStateOf(false) }
 
     fun next() {
-        val at = LinkAddress.parse(address.text.toString())
-        wrong = at == null
-        if (at == null) return
-        focus.clearFocus()
-        waiting = !network.allowed
-        if (network.allowed) ui.openPairing(null, null, listOf(at)) else network.ask()
+        when (val target = LinkRelay.parseTarget(address.text.toString())) {
+            is LinkRelay.Target.Address -> {
+                wrong = false
+                focus.clearFocus()
+                waiting = !network.allowed
+                if (network.allowed) ui.openPairing(null, null, listOf(target.address)) else network.ask()
+            }
+            is LinkRelay.Target.Remote -> {
+                wrong = false
+                if (ui.player.link.relayUrl.value.isBlank()) { ui.toast(ui.string(R.string.link_remote_need_relay)); return }
+                focus.clearFocus()
+                ui.openPairing(null, target.desktopId, emptyList(), target.desktopId)
+            }
+            null -> wrong = true
+        }
     }
     LaunchedEffect(network.allowed) { if (network.allowed && waiting) next() }
 
@@ -299,7 +340,7 @@ private fun TypedAddress(network: LocalNetwork) {
             Spacer(Modifier.width(10.dp))
             SheetButton(stringResource(R.string.link_pair_do), filled = true, enabled = address.text.isNotBlank()) { next() }
         }
-        if (wrong) PairTrouble(stringResource(R.string.link_address_wrong), Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp))
+        if (wrong) PairTrouble(stringResource(R.string.link_remote_address_wrong), Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp))
     }
 }
 
@@ -309,13 +350,13 @@ private fun PairTrouble(text: String, modifier: Modifier) {
 }
 
 /** Asks for the code the computer at [addresses] shows, and pairs with it. [name] and [id] are null when only an address is known. */
-private fun Ui.openPairing(name: String?, id: String?, addresses: List<LinkAddress>) {
+private fun Ui.openPairing(name: String?, id: String?, addresses: List<LinkAddress>, remoteId: String? = null) {
     val ui = this
-    openSheet { PairSheet(ui, name, id, addresses) }
+    openSheet { PairSheet(ui, name, id, addresses, remoteId) }
 }
 
 @Composable
-private fun PairSheet(ui: Ui, name: String?, id: String?, addresses: List<LinkAddress>) {
+private fun PairSheet(ui: Ui, name: String?, id: String?, addresses: List<LinkAddress>, remoteId: String? = null) {
     val scope = rememberCoroutineScope()
     // Kept nowhere: it is gone with the sheet.
     val code = remember { TextFieldState() }
@@ -330,7 +371,7 @@ private fun PairSheet(ui: Ui, name: String?, id: String?, addresses: List<LinkAd
         trouble = null
         scope.launch {
             try {
-                val computer = ui.player.link.pair(id, addresses, typed)
+                val computer = if (remoteId != null) ui.player.link.pairRemote(remoteId, typed) else ui.player.link.pair(id, addresses, typed)
                 ui.closeSheet()
                 ui.toast(ui.string(R.string.link_paired, computer.name))
             } catch (e: LinkException) {
@@ -375,7 +416,7 @@ private fun PairSheet(ui: Ui, name: String?, id: String?, addresses: List<LinkAd
                 modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = label },
             )
         }
-        trouble?.let { PairTrouble(pairTrouble(it, name ?: addresses.joinToString()), Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp)) }
+        trouble?.let { PairTrouble(pairTrouble(it, name ?: addresses.joinToString().ifEmpty { remoteId?.let(LinkRelay::formatDesktopId).orEmpty() }), Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp)) }
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),

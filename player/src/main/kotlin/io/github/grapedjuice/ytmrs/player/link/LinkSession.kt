@@ -23,6 +23,7 @@ import io.github.grapedjuice.ytmrs.link.LinkHello
 import io.github.grapedjuice.ytmrs.link.LinkIn
 import io.github.grapedjuice.ytmrs.link.LinkKind
 import io.github.grapedjuice.ytmrs.link.LinkPairing
+import io.github.grapedjuice.ytmrs.link.LinkRelay
 import io.github.grapedjuice.ytmrs.link.LinkQueue
 import io.github.grapedjuice.ytmrs.link.LinkSync
 import io.github.grapedjuice.ytmrs.link.LinkWire
@@ -55,6 +56,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import okhttp3.OkHttpClient
 import java.io.IOException
 import java.net.Socket
 import kotlin.math.roundToInt
@@ -76,6 +78,7 @@ data class ComputerState(
     val remote: RemoteView = RemoteView(),
     /** It shows and controls what this phone plays. */
     val watches: Boolean = false,
+    val viaRelay: Boolean = false,
 )
 
 /** What the app shows about Aeri Link. */
@@ -146,6 +149,7 @@ sealed interface LinkNews {
 class LinkSession internal constructor(
     context: Context,
     vault: Credentials,
+    private val http: OkHttpClient,
     private val version: String,
     /** Keep listening history ([io.github.grapedjuice.ytmrs.player.Listening.keep]). */
     history: StateFlow<Boolean>,
@@ -157,6 +161,8 @@ class LinkSession internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val disk = Dispatchers.IO.limitedParallelism(1)
     private val store = LinkStore(app, vault)
+    private val _relayUrl = MutableStateFlow(store.relayUrl())
+    val relayUrl: StateFlow<String> = _relayUrl.asStateFlow()
     private val discovery = LinkDiscovery(app, scope)
 
     /** Whether this Android has the cipher it needs (9 and later). Without it none of this is shown. */
@@ -173,6 +179,15 @@ class LinkSession internal constructor(
     private var read = false
     private val reading = Mutex()
     private var phone: String? = null
+
+    fun setRelayUrl(raw: String): Boolean {
+        val value = if (raw.isBlank()) "" else LinkRelay.normalizeUrl(raw) ?: return false
+        store.saveRelayUrl(value)
+        _relayUrl.value = value
+        follow()
+        lines.values.forEach { it.restart() }
+        return true
+    }
     private val lines = LinkedHashMap<String, Line>()
 
     private val _news = MutableSharedFlow<LinkNews>(extraBufferCapacity = 8)
@@ -281,6 +296,7 @@ class LinkSession internal constructor(
 
     private var watching = false
     private val networks = LinkedHashSet<Network>()
+    private val internetNetworks = LinkedHashSet<Network>()
 
     private val watch = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -293,6 +309,10 @@ class LinkSession internal constructor(
             networks -= network
             follow()
         }
+    }
+    private val internetWatch = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { if (watching) { internetNetworks += network; follow() } }
+        override fun onLost(network: Network) { internetNetworks -= network; follow() }
     }
 
     /**
@@ -315,7 +335,7 @@ class LinkSession internal constructor(
         // What is changed here is noted even while the app is away: its time counts.
         syncing.follow(kept.flatMapTo(HashSet()) { syncing.offers(it.computer) })
         for (id in lines.keys - kept.map { it.computer.id }.toSet()) lines.remove(id)?.follow(null)
-        val network = networks.lastOrNull()
+        val network = networks.lastOrNull() ?: internetNetworks.lastOrNull()?.takeIf { relayUrl.value.isNotEmpty() || kept.any { k -> k.computer.addresses.isNotEmpty() } }
         for (k in kept) {
             val line = lines[k.computer.id] ?: if (network == null) continue else Line(k.computer.id).also { lines[it.id] = it }
             line.follow(network)
@@ -326,6 +346,7 @@ class LinkSession internal constructor(
     private fun watchNetworks(on: Boolean) {
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
         networks.clear()
+        internetNetworks.clear()
         try {
             if (on) {
                 val request = NetworkRequest.Builder()
@@ -333,8 +354,15 @@ class LinkSession internal constructor(
                     .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
                     .build()
                 cm.registerNetworkCallback(request, watch, main)
+                try {
+                    cm.registerNetworkCallback(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), internetWatch, main)
+                } catch (e: RuntimeException) {
+                    try { cm.unregisterNetworkCallback(watch) } catch (_: RuntimeException) { }
+                    throw e
+                }
             } else {
-                cm.unregisterNetworkCallback(watch)
+                try { cm.unregisterNetworkCallback(watch) } catch (_: RuntimeException) { }
+                try { cm.unregisterNetworkCallback(internetWatch) } catch (_: RuntimeException) { }
             }
             watching = on
         } catch (_: RuntimeException) {
@@ -406,6 +434,20 @@ class LinkSession internal constructor(
         // Paired it is, even if whoever asked is gone by now.
         val saved = withContext(NonCancellable) { keep(kept.filter { it.computer.id != paired.id } + Kept(computer, paired.key)) }
         // Paired again, its old connection was made with the old key.
+        lines[paired.id]?.restart()
+        follow()
+        if (!saved) throw LinkException(LinkFail.NotSaved)
+        computer
+    }
+
+    suspend fun pairRemote(desktopId: String, code: String): Computer = withContext(Dispatchers.Main.immediate) {
+        read()
+        if (!read) throw LinkException(LinkFail.NotSaved)
+        val relay = relayUrl.value.takeIf { it.isNotBlank() } ?: throw LinkException(LinkFail.Unreachable)
+        val paired = LinkPairing.pairViaRelay(http, relay, desktopId, phoneId(), phoneName(), code)
+        val was = kept.firstOrNull { it.computer.id == paired.id }?.computer
+        val computer = Computer(paired.id, paired.name, was?.addresses.orEmpty(), System.currentTimeMillis(), was?.shareSources ?: false, 0, was?.sharePlays ?: false, 0, was?.shareSettings ?: false, 0)
+        val saved = withContext(NonCancellable) { keep(kept.filter { it.computer.id != paired.id } + Kept(computer, paired.key)) }
         lines[paired.id]?.restart()
         follow()
         if (!saved) throw LinkException(LinkFail.NotSaved)
@@ -550,7 +592,7 @@ class LinkSession internal constructor(
         stayAwake()
         // Until it says what it plays, there is no telling whether it has anything to go on with.
         fun heard() = remote?.view?.playing != null
-        if (!heard() && homeNetwork() != null) {
+        if (!heard() && (homeNetwork() != null || internetNetworks.isNotEmpty() || relayUrl.value.isNotEmpty())) {
             follow()
             lines.values.forEach { it.wake() }
             withTimeoutOrNull(REACH_MS) { now.first { it.chosen == null || heard() } }
@@ -736,7 +778,7 @@ class LinkSession internal constructor(
 
         /** It is to be up over [on], or not at all (null). */
         fun follow(on: Network?) {
-            if (on != null && job != null && network in networks) return
+            if (on != null && job != null && network == on && (on in networks || on in internetNetworks)) return
             start(on)
         }
 
@@ -830,7 +872,7 @@ class LinkSession internal constructor(
                 }
                 // The picked one's song stays in view, standing still.
                 val at = SystemClock.elapsedRealtime()
-                show { it.copy(on = false, caps = emptySet(), watches = false, remote = if (_now.value.picked == id) it.remote.held(at) else RemoteView()) }
+                show { it.copy(on = false, viaRelay = false, caps = emptySet(), watches = false, remote = if (_now.value.picked == id) it.remote.held(at) else RemoteView()) }
                 followPicked()
                 followControls()
             }
@@ -839,32 +881,44 @@ class LinkSession internal constructor(
 
         /** Where it last was, and then, if [look], where it says it is, or once more where it was. */
         private suspend fun connect(on: Network, look: Boolean): LinkConnection {
-            val last = kept.firstOrNull { it.computer.id == id }?.computer?.addresses ?: throw LinkException(LinkFail.Unreachable)
-            val first = try {
-                return open(on, last)
-            } catch (e: LinkException) {
-                e
+            val computer = kept.firstOrNull { it.computer.id == id }?.computer ?: throw LinkException(LinkFail.Unreachable)
+            val addresses = computer.addresses
+            val local = networks.lastOrNull()
+            var first: LinkException? = null
+            val relay = relayUrl.value
+            if (local == null) {
+                if (relay.isNotEmpty()) try { return openRelay(relay) } catch (e: LinkException) { first = e }
+                if (addresses.isNotEmpty()) try { return open(null, addresses) } catch (e: LinkException) { first = e }
+            } else {
+                if (addresses.isNotEmpty()) try { return open(local, addresses) } catch (e: LinkException) {
+                    if (e.why == LinkFail.Unpaired) throw e
+                    first = e
+                }
+                if (relay.isNotEmpty()) try { return openRelay(relay) } catch (e: LinkException) { first = e }
+                if (look && (relay.isNotEmpty() || addresses.isNotEmpty())) {
+                    val at = withTimeoutOrNull(LOOK_MS) { discovery.found.mapNotNull { l -> l.firstOrNull { it.id == id } }.first() }?.addresses
+                    if (!at.isNullOrEmpty()) try { return open(local, at) } catch (e: LinkException) { first = e }
+                }
             }
-            if (!look) throw first
-            val at = withTimeoutOrNull(LOOK_MS) { discovery.found.mapNotNull { l -> l.firstOrNull { it.id == id } }.first() }?.addresses ?: last
-            // One that answered would only say the same again.
-            if (last.containsAll(at) && first.why != LinkFail.Unreachable && first.why != LinkFail.Vpn) throw first
-            try {
-                return open(on, at)
-            } catch (e: LinkException) {
-                throw LinkException(e.why, (first.tried + e.tried).distinct())
-            }
+            throw first ?: LinkException(LinkFail.Unreachable)
         }
 
         /** Connects to it at one of [addresses]: they are kept, the one that worked first. */
-        private suspend fun open(on: Network, addresses: List<LinkAddress>): LinkConnection {
+        private suspend fun open(on: Network?, addresses: List<LinkAddress>): LinkConnection {
             val k = kept.firstOrNull { it.computer.id == id } ?: throw LinkException(LinkFail.Unreachable)
             offered = LinkCaps.FEATURES + syncing.offers(k.computer)
             val hello = LinkHello("mobile", version, phoneName(), System.currentTimeMillis(), offered)
-            val at = ordered(on, addresses, k.computer.addresses.firstOrNull())
+            val at = ordered(on, (listOfNotNull(k.computer.addresses.firstOrNull()) + addresses).distinct(), k.computer.addresses.firstOrNull())
             val c = reaching { LinkConnection.open(sockets(on), at, phoneId(), Paired(id, k.computer.name, k.key), LinkConnection.Timing(clock = SystemClock::elapsedRealtime), hello) }
-            edit(id) { it.copy(addresses = (listOf(c.address) + addresses).distinct()) }
+            c.address?.let { address -> edit(id) { it.copy(addresses = (listOf(address) + addresses).distinct()) } }
             return c
+        }
+
+        private suspend fun openRelay(relay: String): LinkConnection {
+            val k = kept.firstOrNull { it.computer.id == id } ?: throw LinkException(LinkFail.Unreachable)
+            offered = LinkCaps.FEATURES + syncing.offers(k.computer)
+            val hello = LinkHello("mobile", version, phoneName(), System.currentTimeMillis(), offered)
+            return LinkConnection.openViaRelay(http, relay, phoneId(), Paired(id, k.computer.name, k.key), LinkConnection.Timing(clock = SystemClock::elapsedRealtime), hello)
         }
 
         /** Runs the session until it ends. */
@@ -872,7 +926,7 @@ class LinkSession internal constructor(
             val k = kept.firstOrNull { it.computer.id == id } ?: return@coroutineScope
             val both = LinkCaps.both(c.hello.caps, offered)
             Log.i(TAG, "link: connected to a computer, ${both.sorted()}")
-            show { it.copy(on = true, trouble = null, caps = both) }
+            show { it.copy(on = true, viaRelay = c.viaRelay, trouble = null, caps = both) }
             followPicked()
             val now = System.currentTimeMillis()
             val computer = k.computer.met(c.hello.caps, both, now)

@@ -114,6 +114,10 @@ internal class LinkStore(context: Context, private val vault: Credentials) {
         return LinkCrypto.newId().also { prefs.edit(commit = true) { putString(PHONE, it) } }
     }
 
+    fun relayUrl(): String = app.getSharedPreferences("link", Context.MODE_PRIVATE).getString(RELAY_URL, "").orEmpty()
+
+    fun saveRelayUrl(url: String) { app.getSharedPreferences("link", Context.MODE_PRIVATE).edit(commit = true) { putString(RELAY_URL, url) } }
+
     /** Null when the secret part of it cannot be read just now. */
     fun ledger(): LinkLedger? {
         val secret = when (val saved = vault.get(LEDGER)) {
@@ -145,6 +149,7 @@ internal class LinkStore(context: Context, private val vault: Credentials) {
         private const val COMPUTERS = "link"
         const val LEDGER = "link-ledger"
         private const val PHONE = "phone"
+        private const val RELAY_URL = "relay_url"
 
         private fun parse(text: ByteArray): JsonElement? = try {
             Json.parseToJsonElement(text.decodeToString())
@@ -179,10 +184,10 @@ internal class LinkStore(context: Context, private val vault: Credentials) {
         internal fun read(text: ByteArray): List<Kept> = parse(text).items.mapNotNull { v ->
             val id = v["id"].str?.takeIf(LinkCrypto::isId) ?: return@mapNotNull null
             val key = LinkCrypto.unb64(v["key"].str)?.takeIf { it.size == 32 } ?: return@mapNotNull null
-            val host = v["host"].str ?: return@mapNotNull null
+            val host = v["host"].str?.takeIf { it.isNotBlank() }
             val port = v["port"].long?.toInt()?.takeIf { it in 1..65535 } ?: LinkAddress.PORT
             val name = LinkWire.name(v["name"].str, "Computer")
-            val addresses = listOf(LinkAddress(host, port)) + v["others"].items.mapNotNull { a -> a.str?.let(LinkAddress::parse) }
+            val addresses = (host?.let { listOf(LinkAddress(it, port)) }.orEmpty() + v["others"].items.mapNotNull { a -> a.str?.let(LinkAddress::parse) }).distinct()
             val computer = Computer(
                 id, name, addresses, v["added"].long ?: 0,
                 v["share_sources"].bool ?: false, v["sources_since"].long ?: 0,

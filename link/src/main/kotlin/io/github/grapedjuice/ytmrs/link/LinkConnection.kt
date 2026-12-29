@@ -81,14 +81,14 @@ fun interface SocketMaker {
  * Runs [block], which waits on [socket], and closes the socket when that takes over [limitMs] or
  * the caller is cancelled: a socket's calls only end that way.
  */
-private suspend fun <T> guarded(socket: Socket, limitMs: Long, block: () -> T): T = coroutineScope {
+private suspend fun <T> guarded(transport: LinkTransport, limitMs: Long, block: () -> T): T = coroutineScope {
     val done = AtomicBoolean()
     // At once, before [block] waits: cancelled before it ran, it would leave the socket open for good.
     val dog = launch(start = CoroutineStart.UNDISPATCHED) {
         try {
             delay(limitMs)
         } finally {
-            if (!done.get()) socket.drop()
+            if (!done.get()) transport.close()
         }
     }
     try {
@@ -106,9 +106,10 @@ private fun Socket.drop() {
 }
 
 /** The connection before its keys are made: the greeting, then small plain messages. */
-private class PlainWire(val socket: Socket, val address: LinkAddress) {
-    val input: InputStream = socket.getInputStream()
-    val output: OutputStream = socket.getOutputStream()
+private class PlainWire(val transport: LinkTransport) {
+    val address: LinkAddress? get() = transport.address
+    val input: InputStream = transport.input
+    val output: OutputStream = transport.output
 
     fun greet() {
         output.write(LinkWire.MAGIC)
@@ -173,14 +174,15 @@ private suspend fun greet(sockets: SocketMaker, address: LinkAddress): PlainWire
     var ok = false
     try {
         failing(LinkFail.Unreachable) {
-            guarded(socket, CONNECT_MS + 1_000L) {
+            guarded(SocketTransport(socket, address), CONNECT_MS + 1_000L) {
                 // An address, never a name: nothing is looked up.
                 socket.connect(InetSocketAddress(address.host, address.port), CONNECT_MS)
                 socket.tcpNoDelay = true
             }
         }
+        val transport = SocketTransport(socket, address)
         return failing(LinkFail.Lost) {
-            guarded(socket, HANDSHAKE_MS) { PlainWire(socket, address).also { it.greet() } }
+            guarded(transport, HANDSHAKE_MS) { PlainWire(transport).also { it.greet() } }
         }.also { ok = true }
     } finally {
         if (!ok) socket.drop()
@@ -204,7 +206,7 @@ private suspend fun first(sockets: SocketMaker, addresses: List<LinkAddress>): P
                         delay(i * NEXT_MS)
                         try {
                             val wire = greet(sockets, address)
-                            if (won.compareAndSet(null, wire)) race.cancel() else wire.socket.drop()
+                            if (won.compareAndSet(null, wire)) race.cancel() else wire.transport.close()
                         } catch (e: LinkException) {
                             fails += e.why
                         }
@@ -213,7 +215,7 @@ private suspend fun first(sockets: SocketMaker, addresses: List<LinkAddress>): P
             }
         }
     } catch (e: CancellationException) {
-        won.get()?.socket?.drop()
+        won.get()?.transport?.close()
         throw e
     }
     return won.get() ?: throw LinkException(fails.firstOrNull { it != LinkFail.Unreachable } ?: LinkFail.Unreachable)
@@ -225,9 +227,9 @@ private suspend fun <T> handshake(sockets: SocketMaker, addresses: List<LinkAddr
         val wire = first(sockets, addresses)
         var ok = false
         try {
-            failing(LinkFail.Lost) { guarded(wire.socket, HANDSHAKE_MS) { block(wire) } }.also { ok = keep }
+            failing(LinkFail.Lost) { guarded(wire.transport, HANDSHAKE_MS) { block(wire) } }.also { ok = keep }
         } finally {
-            if (!ok) wire.socket.drop()
+            if (!ok) wire.transport.close()
         }
     } catch (e: LinkException) {
         throw LinkException(e.why, addresses)
@@ -237,6 +239,30 @@ private suspend fun <T> handshake(sockets: SocketMaker, addresses: List<LinkAddr
 object LinkPairing {
     /** How long after nothing answered it is tried once more. */
     private const val AGAIN_MS = 1_000L
+
+    suspend fun pairViaRelay(http: okhttp3.OkHttpClient, relayUrl: String, desktopId: String, phoneId: String, phoneName: String, code: String): Paired {
+        val server = withContext(Dispatchers.Default) { PairServer(code) }
+        val transport = RelayTransport.connect(http, relayUrl, desktopId)
+        try {
+            val result = withContext(Dispatchers.IO) { failing(LinkFail.Lost) { guarded(transport, HANDSHAKE_MS) {
+                val wire = PlainWire(transport)
+                wire.greet()
+                wire.send(buildJsonObject {
+                    put("t", "pair"); put("v", LinkWire.VERSION); put("id", phoneId); put("name", phoneName)
+                    put("salt", LinkCrypto.b64(server.salt)); put("B", LinkCrypto.b64(server.public))
+                })
+                val answer = wire.read("pair")
+                val id = answer["id"].str?.takeIf(LinkCrypto::isId)
+                val a = LinkCrypto.unb64(answer["A"].str); val m1 = LinkCrypto.unb64(answer["M1"].str)
+                if (answer["v"].long != LinkWire.VERSION || id == null || a == null || m1 == null) throw LinkException(LinkFail.NotProven)
+                val proven = server.prove(a, m1) ?: throw LinkException(LinkFail.WrongCode)
+                wire.send(buildJsonObject { put("t", "pair"); put("M2", LinkCrypto.b64(proven.answer)) })
+                if (wire.read("pair")["ok"].bool != true) throw LinkException(LinkFail.NotProven)
+                Paired(id, LinkWire.name(answer["name"].str, "Computer"), LinkCrypto.pairKey(proven.key, phoneId, id)).also { proven.key.fill(0) }
+            } } }
+            return result
+        } finally { transport.close() }
+    }
 
     /**
      * Pairs with the computer at one of [addresses], which shows [code]. When nothing answers
@@ -298,14 +324,15 @@ object LinkPairing {
  * are, then [run] until it closes. Whoever opened it closes it if [run] never comes to be called.
  */
 class LinkConnection private constructor(
-    private val socket: Socket,
+    private val transport: LinkTransport,
     /** Where the computer was reached. */
-    val address: LinkAddress,
+    val address: LinkAddress?,
     private val input: InputStream,
     private val output: OutputStream,
     keys: SessionKeys,
     private val timing: Timing,
 ) {
+    val viaRelay: Boolean get() = transport.viaRelay
     /** How long a side may stay silent, before it says something and before it counts as gone. [clock] is in ms, and goes on while the phone sleeps. */
     class Timing(val pingMs: Long = 20_000, val deadMs: Int = 45_000, val clock: () -> Long = { System.nanoTime() / 1_000_000 })
 
@@ -367,7 +394,7 @@ class LinkConnection private constructor(
     }
 
     /** Ends the session, if [run] has not. */
-    fun close() = socket.drop()
+    fun close() = transport.close()
 
     /**
      * Hands each message to [onMessage], in order and on one thread, and sends what [send] was
@@ -376,7 +403,7 @@ class LinkConnection private constructor(
     @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun run(onMessage: (LinkIn) -> Unit): LinkFail = withContext(Dispatchers.IO) {
         try {
-            socket.soTimeout = timing.deadMs
+            transport.setReadTimeout(timing.deadMs)
             coroutineScope {
                 val writer = launch {
                     while (true) {
@@ -389,14 +416,14 @@ class LinkConnection private constructor(
                             writeNow(o)
                         } catch (_: IOException) {
                             // The reader hears of it too, and ends the session.
-                            socket.drop()
+                            transport.close()
                             return@launch
                         }
                     }
                 }
                 try {
                     // No limit: it goes on until the connection ends.
-                    guarded<Unit>(socket, Long.MAX_VALUE) {
+                    guarded<Unit>(transport, Long.MAX_VALUE) {
                         while (true) {
                             val m = readNow()
                             // The writer's own timer stands still while the phone sleeps with its music paused; a message wakes it for a moment.
@@ -418,7 +445,7 @@ class LinkConnection private constructor(
             LinkFail.Lost
         } finally {
             out.close()
-            socket.drop()
+            transport.close()
         }
     }
 
@@ -446,6 +473,17 @@ class LinkConnection private constructor(
             }
         }
 
+        suspend fun openViaRelay(http: okhttp3.OkHttpClient, relayUrl: String, phoneId: String, computer: Paired, timing: Timing = Timing(), hello: LinkHello): LinkConnection {
+            val once = withContext(Dispatchers.Default) { OneTime() }
+            val transport = RelayTransport.connect(http, relayUrl, computer.id)
+            return try {
+                withContext(Dispatchers.IO) { failing(LinkFail.Lost) { guarded(transport, HANDSHAKE_MS) {
+                    PlainWire(transport).also { it.greet() }.let { open(it, phoneId, computer, once, timing, hello) }
+                } } }
+            } catch (e: CancellationException) { transport.close(); throw e }
+            catch (e: Exception) { transport.close(); throw e }
+        }
+
         private fun open(wire: PlainWire, phoneId: String, computer: Paired, once: OneTime, timing: Timing, hello: LinkHello): LinkConnection {
             val mine = LinkCrypto.random(NONCE)
             wire.send(
@@ -464,7 +502,7 @@ class LinkConnection private constructor(
             val dh = once.agree(e) ?: throw LinkException(LinkFail.NotProven)
             val keys = LinkCrypto.sessionKeys(computer.key, dh, mine, theirs, once.public, e)
             dh.fill(0)
-            val c = LinkConnection(wire.socket, wire.address, wire.input, wire.output, keys, timing)
+            val c = LinkConnection(wire.transport, wire.address, wire.input, wire.output, keys, timing)
             c.writeNow(LinkWire.hello(hello))
             c.hello = (c.readNow() as? LinkIn.Hello)?.hello ?: throw LinkException(LinkFail.NotProven)
             return c

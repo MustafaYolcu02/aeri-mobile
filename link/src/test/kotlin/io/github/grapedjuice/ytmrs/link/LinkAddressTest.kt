@@ -19,6 +19,7 @@ class LinkAddressTest {
             LinkAddress.all(listOf("8.8.8.8", "169.254.3.4"), " 10.0.0.4,172.32.0.1, 172.31.0.1:99,pc.local,,1.2.3", 4000),
         )
         assertEquals(LinkAddress.MOST, LinkAddress.all(emptyList(), (1..20).joinToString(",") { "10.0.0.$it" }, 4000).size)
+        assertEquals(listOf(LinkAddress("100.64.0.1", 4000), LinkAddress("100.127.255.254", 4000)), LinkAddress.all(emptyList(), "100.64.0.1,100.127.255.254,100.128.0.1", 4000))
     }
 
     @Test

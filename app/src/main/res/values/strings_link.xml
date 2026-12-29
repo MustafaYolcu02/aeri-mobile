@@ -50,6 +50,18 @@
     <string name="link_row">Control Aeri on your computer, and keep the two in sync</string>
     <string name="link_page_note">Control Aeri on your computer, move the music between them and keep them in sync. Both need to be on the same network.</string>
     <string name="link_connected">Connected</string>
+    <string name="link_connected_relay">Connected via relay</string>
+    <string name="link_relay_title">Remote Connect (Relay)</string>
+    <string name="link_relay_note">Connect to a computer over the internet with a relay URL and its Remote ID.</string>
+    <string name="link_relay_url">Relay URL</string>
+    <string name="link_relay_hint">wss://relay.example.com</string>
+    <string name="link_relay_invalid">Enter a valid WebSocket relay URL.</string>
+    <string name="link_relay_save">Save</string>
+    <string name="link_relay_saved">Relay URL saved.</string>
+    <string name="link_relay_clear">Clear</string>
+    <string name="link_remote_id">Remote ID</string>
+    <string name="link_remote_need_relay">Set a relay URL before pairing by Remote ID.</string>
+    <string name="link_remote_address_wrong">Enter an IP address, a Remote ID, or an aeri://link/ address.</string>
     <string name="link_try_again">Try again</string>
     <string name="link_in_sync">In sync</string>
     <!-- What is in sync, in one line with commas between: lowercase. -->
@@ -91,7 +103,7 @@
     <string name="link_looking">Looking for computers</string>
     <string name="link_none_found">No computer found. In Aeri on your computer, turn on Settings › Connections › Aeri on your phone. Guest networks often keep devices apart.</string>
     <string name="link_no_other_found">No other computer found.</string>
-    <string name="link_address">Or type its address</string>
+    <string name="link_address">Address or Remote ID</string>
     <string name="link_address_wrong">That\'s not an address. It looks like 192.168.1.20.</string>
     <string name="link_pair_with">Pair with %1$s</string>
     <string name="link_type_code">Type the code %1$s shows. To get one, choose Show code there, in Settings › Connections.</string>
