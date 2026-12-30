@@ -188,9 +188,13 @@ android {
         buildConfig = true
     }
 
-    // The app's text is English only: leave out the libraries' strings in other languages.
+    // Leave out the libraries' strings in languages the app doesn't have.
     androidResources {
-        localeFilters += "en"
+        localeFilters += listOf("en", "tr")
+    }
+
+    lint {
+        informational += "MissingTranslation"
     }
 
     testOptions {
