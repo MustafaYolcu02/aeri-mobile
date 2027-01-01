@@ -306,6 +306,7 @@ class PlayerController(context: Context) {
             services.hidden.playing(list, null)
             QueueStarts.next()
             // Paused at its start, not prepared: nothing loads until Play, as a queue put back at launch.
+            services.queueSettings.pickedUp = true
             c.setMediaItems(list.map { it.toMediaItem() }, start, 0)
             if (c.shuffleModeEnabled) {
                 c.shuffleModeEnabled = false
@@ -425,6 +426,7 @@ class PlayerController(context: Context) {
         if (guest) return services.jam.guestPlay(item.toTrack())
         val number = QueueStarts.next()
         val c = controller ?: return
+        services.queueSettings.pickedUp = false
         services.jam.queueReplaced()
         c.setMediaItem(item.withStart(number), startMs.coerceAtLeast(0))
         c.prepare()
@@ -523,6 +525,7 @@ class PlayerController(context: Context) {
         val c = controller ?: return
         val (list, start) = QueuePlan.withoutExplicit(tracks, index, services.playbackPrefs.hideExplicit.value)
         if (list.isEmpty()) return
+        services.queueSettings.pickedUp = false
         // Hosting a jam, the songs people queued that have not played yet stay next, after the
         // song that starts; a radio replaces them.
         val queued = if (source?.kind == SourceKind.Radio) emptyList() else services.jam.toCome(c)
