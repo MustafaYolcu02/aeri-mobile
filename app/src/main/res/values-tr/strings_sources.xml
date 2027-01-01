@@ -23,7 +23,7 @@
     <string name="sources_add_note">Adres bu telefonda, Android Anahtar Deposu\'ndan gelen anahtarla şifrelenerek saklanır.</string>
     <string name="sources_checking">Kontrol ediliyor…</string>
     <string name="sources_confirm">Bu kaynak eklensin mi?</string>
-    <string name="sources_confirm_body">%1$s (%2$s) adresine, çaldığınız ve sırada olan şarkıların başlığı ve sanatçısı, indirme açıkken indirilenler de gönderilir; IP adresiniz de görülebilir. Aeri kaynak sağlamaz veya denetlemez. Yalnızca güvenip kullanma hakkı olanları ekleyin.</string>
+    <string name="sources_confirm_body">%1$s (%2$s) adresine, çaldığınız ve sırada olan şarkıların başlığı ve sanatçısı, indirme açıkken indirilenler de gönderilir; IP adresiniz de görülebilir. Aeri kaynak sağlamaz veya denetlemez. Yalnızca güvendiğiniz ve kullanma hakkınız olan kaynakları ekleyin.</string>
     <string name="sources_confirm_do">Kaynak ekle</string>
     <string name="sources_added">%1$s (%2$s) eklendi.</string>
     <string name="sources_removed">%1$s kaldırıldı.</string>

@@ -615,7 +615,7 @@
     <string name="speed_and_effects_detail">Şarkıları daha hızlı veya yavaş, başka bir perdede ya da yankıyla çalın; Şimdi oynatılıyor menüsünden de açabilirsiniz. Şarkı sözleri senkronize kalır. Aeri her açıldığında normale döner.</string>
     <string name="speed">Hız</string>
     <string name="keep_pitch">Perdeyi koru</string>
-    <string name="keep_pitch_detail">Daha hızlı veya yavaş oynatırken sesin tiz veya pes olmasını engeller. Kapalıyken perdeler hızla değişir, plak gibi.</string>
+    <string name="keep_pitch_detail">Daha hızlı veya yavaş oynatırken sesin tiz veya pes olmasını engeller. Kapalıyken perde, plaktaki gibi hıza göre değişir.</string>
     <string name="transpose">Transpoze</string>
     <string name="transpose_detail">Aynı hızda yarım tonlarla daha tiz veya daha pes. 12 bir oktavdır.</string>
     <string name="speed_jam_note">Jam\'deyken normale döner, böylece herkes aynı şarkıyı duyar.</string>

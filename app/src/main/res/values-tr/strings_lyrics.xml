@@ -63,7 +63,7 @@
     <string name="lyrics_hide_controls">Kontrolleri gizle</string>
     <string name="lyrics_hide_controls_detail">Şarkı çalarken 8 saniye dokunulmadığında kaybolurlar. Bir dokunuşla geri gelirler.</string>
     <string name="lyrics_np_line">Şimdi oynatılıyor satırı</string>
-    <string name="lyrics_np_line_detail">Şu anda söylenen satır, arama çubuğunun üzerinde. Üzerine dokunduğunuzda şarkı sözleri açılır.</string>
+    <string name="lyrics_np_line_detail">Şu anda söylenen satır, ilerleme çubuğunun üzerinde. Üzerine dokunduğunuzda şarkı sözleri açılır.</string>
     <!-- Translation -->
     <string name="grp_lyrics_translation">Çeviri ve Latin harfleriyle yazım</string>
     <string name="lyrics_fallback_lang">Yedek dil</string>

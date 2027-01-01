@@ -91,7 +91,7 @@
     </plurals>
     <string name="recap_top_artist">Yılın sanatçısı</string>
     <string name="recap_top_song">Yılın şarkısı</string>
-    <string name="recap_save">Çalma listesine kaydet</string>
+    <string name="recap_save">Çalma listesi olarak kaydet</string>
     <string name="recap_playlist">%1$d yılının en iyi şarkıları</string>
     <string name="recap_not_yet">Henüz %1$d için yeterli içerik yok.</string>
 </resources>
