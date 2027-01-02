@@ -253,6 +253,14 @@ internal class CoverSeekState(
     private var pendingSong: String? = null
     private var pendingHoldCount = 0
     private var pendingSkipCount = 0
+    private var playing: Triple<String?, Int, Int>? = null
+
+    /** Drops the burst once the song, its turn or the skips are others; the overlay made again with the same ones keeps it. */
+    fun follow(song: String?, turns: Int, skips: Int) {
+        val now = Triple(song, turns, skips)
+        if (playing != null && playing != now) clear()
+        playing = now
+    }
 
     /** Attempts a seek by [stepSecs] in [way] (-1 or 1) at [at]; true when accepted. */
     fun seek(way: Int, stepSecs: Int, state: PlayerState, at: Offset, nowMs: Long? = null): Boolean {
@@ -445,7 +453,7 @@ internal fun CoverSeekOverlay(
         coverSeek.finishBurst(mediaIdNow)
     }
     LaunchedEffect(coverSeek, mediaId, turns, skips) {
-        coverSeek.clear()
+        coverSeek.follow(mediaId, turns, skips)
     }
     LaunchedEffect(coverSeek, mediaId, turns, open, lyricsOpen, swiping, stepSecs) {
         when {

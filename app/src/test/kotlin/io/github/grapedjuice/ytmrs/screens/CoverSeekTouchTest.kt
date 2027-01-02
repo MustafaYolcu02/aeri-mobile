@@ -175,7 +175,7 @@ class CoverSeekTouchTest : OfflineScreens() {
                     }
                     if (showTransport) {
                         val jump = rememberSongJump(player, currentState, hold)
-                        Transport(currentState, ui, empty = false, jump = jump, onSkipStart = { coverSeek.clear() })
+                        Transport(currentState, ui, empty = false, jump = jump, thrown = geo.thrown, onSkipStart = { coverSeek.clear() })
                     }
                 }
             }

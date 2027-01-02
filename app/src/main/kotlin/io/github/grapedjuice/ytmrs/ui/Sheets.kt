@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -15,18 +16,24 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -40,12 +47,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalWindowInfo
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -59,14 +74,18 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import io.github.grapedjuice.ytmrs.ui.glass.TOAST
 import io.github.grapedjuice.ytmrs.ui.glass.glass
 import io.github.grapedjuice.ytmrs.ui.glass.isGlass
+import io.github.grapedjuice.ytmrs.ui.np.heldSideways
+import io.github.grapedjuice.ytmrs.ui.np.queueBeside
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -75,9 +94,13 @@ import kotlinx.coroutines.launch
  * A bottom sheet in the app's own look: the menu color, 28 corners, a short handle, a
  * dimmed scrim. It follows the finger and settles on a critically damped spring from the
  * release velocity. A [tall] sheet (Up next) reaches nearly to the top and opens at 44%,
- * with a stop there and at full height; a short one sizes to its content.
+ * with a stop there and at full height; a short one sizes to its content. A tall one that is [beside] the
+ * cover in Now Playing is a panel over the end of the screen, and opens at full height.
+ * With a [through] it then dims nothing, and leaves the touches in that part of the screen to what is under it.
  * [content] gets the modifier that makes its header draggable too. One that only [asks] something is a
  * box in the middle of the screen in the Material You and Liquid Glass looks ([AskBox]).
+ *
+ * With [overCover] a short one is over the cover beside the lyrics, which nothing dims: what it changes can be seen there.
  */
 @Composable
 fun BottomSheet(
@@ -85,6 +108,9 @@ fun BottomSheet(
     onDismiss: () -> Unit,
     tall: Boolean = false,
     asks: Boolean = false,
+    beside: Boolean = false,
+    through: (() -> Rect)? = null,
+    overCover: Boolean = false,
     content: @Composable ColumnScope.(dragArea: Modifier) -> Unit,
 ) {
     if (asks && LocalSpec.current.style != LookStyle.Aeri) return AskBox(open, onDismiss, content)
@@ -98,22 +124,35 @@ fun BottomSheet(
     if (open) shown = true
     if (!shown && scrim == 0f) return
 
+    // Once gone it forgets how high it was: what is out of sight with the phone on its side is half way up the screen upright.
+    DisposableEffect(Unit) {
+        onDispose {
+            height = 0f
+            scope.launch { offset.snapTo(Float.MAX_VALUE) }
+        }
+    }
+
     BackHandler(enabled = open, onBack = onDismiss)
 
     val spring = if (tall) motion.spring(420f, 0.92f, 0.5f) else motion.spring(420f, 1f, 0.5f)
-    fun rest() = if (tall) height * 0.44f else 0f
+    // How far it is from the edges, where it is clear of them.
+    val edge = if (overCover) COVER_EDGE else 0.dp
+    val dims = !overCover && !(beside && through != null)
+    // How far down it is out of sight.
+    fun gone() = height + 30f + with(density) { edge.toPx() }
+    fun rest() = if (tall && !beside) height * 0.44f else 0f
     // The finger's speed when a drag let the sheet go, so it leaves at that speed.
     var releaseVelocity by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(open, height) {
+    LaunchedEffect(open, height, beside) {
         if (height == 0f) return@LaunchedEffect
         if (open) {
-            if (offset.value > height) offset.snapTo(height + 30f)
+            if (offset.value > height) offset.snapTo(gone())
             offset.animateTo(rest(), spring)
         } else {
             val v = releaseVelocity
             releaseVelocity = 0f
             // With Reduce motion it stays put and fades out with the scrim.
-            if (!motion.still || v != 0f) offset.animateTo(height + 30f, spring, v)
+            if (!motion.still || v != 0f) offset.animateTo(gone(), spring, v)
             shown = false
         }
     }
@@ -121,7 +160,7 @@ fun BottomSheet(
         releaseVelocity = v
         onDismiss()
     }
-    val drag = Modifier.pointerInput(tall) {
+    val drag = Modifier.pointerInput(tall, beside) {
         var y0 = 0f
         axisDrags(
             accept = { it == Axis.Y },
@@ -134,7 +173,7 @@ fun BottomSheet(
             onEnd = { _, v ->
                 if (tall) {
                     val projected = offset.value + v.y * 0.18f
-                    val stops = listOf(0f, height * 0.44f, height + 30f)
+                    val stops = if (beside) listOf(0f, gone()) else listOf(0f, height * 0.44f, gone())
                     val best = stops.minBy { kotlin.math.abs(it - projected) }
                     if (best > height) dismiss(v.y) else scope.launch { offset.animateTo(best, spring, v.y) }
                 } else if (offset.value > 140.dp.toPx() || v.y > 500.dp.toPx()) {
@@ -160,27 +199,50 @@ fun BottomSheet(
     }
     val clear: () -> Float = remember(solidMoving) { { if (!solidMoving) 1f else if (atRest.value) seen.value else 0f } }
 
+    val parted by remember(beside, through) { derivedStateOf { beside && through != null && !through().isEmpty } }
     Box(Modifier.fillMaxSize()) {
-        // The scrim: dims what is under the sheet and closes it when tapped.
+        // The scrim: dims what is under the sheet and closes it when tapped. Where it lets touches through it is nothing to screen
+        // readers: they would take that part for covered too.
         Box(
             Modifier.fillMaxSize()
-                .graphicsLayer { alpha = scrim }
-                .background(Color.Black.copy(alpha = sheetScrim()))
-                .then(if (open) Modifier.clickable(interactionSource = null, indication = null, onClick = onDismiss) else Modifier),
+                .graphicsLayer {
+                    alpha = scrim
+                    if (beside && through != null) {
+                        shape = AllBut(through())
+                        clip = true
+                    }
+                }
+                .background(if (dims) Color.Black.copy(alpha = sheetScrim()) else Color.Transparent)
+                .then(
+                    when {
+                        !open -> Modifier
+                        parted -> Modifier.pointerInput(onDismiss) { detectTapGestures { onDismiss() } }
+                        else -> Modifier.clickable(interactionSource = null, indication = null, onClick = onDismiss)
+                    },
+                ),
         )
         val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp
-        val shape = sheetShape(tall)
+        // Round all around where it is clear of the edges.
+        val shape = sheetShape(tall).let { if (edge > 0.dp) RoundedCornerShape(it.topStart) else it }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val sheetMod = if (tall) Modifier.height(maxHeight - top) else Modifier.heightIn(max = maxHeight * 0.92f)
+            val sheetMod = if (tall) Modifier.height(maxHeight - top - edge) else Modifier.heightIn(max = if (overCover) maxHeight - top - edge else maxHeight * 0.92f)
             Column(
-                Modifier.align(Alignment.BottomCenter).sheetWidth(tall).then(sheetMod)
+                Modifier.align(if (beside) Alignment.BottomEnd else Alignment.BottomCenter)
+                    .then(
+                        when {
+                            overCover -> Modifier.overLyricsCover().padding(bottom = edge)
+                            beside -> Modifier.width(panelWidth())
+                            else -> Modifier.sheetWidth(tall)
+                        },
+                    ).then(sheetMod)
                     .onSizeChanged { height = it.height.toFloat() }
                     .graphicsLayer {
-                        translationY = offset.value.coerceAtMost(height + 60f)
+                        translationY = offset.value.coerceAtMost(gone() + 30f)
                         // Reduce motion: the sheet does not slide; it fades with its scrim.
                         if (motion.still) alpha = scrim
                     }
-                    .sheetFace(shape, tall, clear),
+                    .sheetFace(shape, tall, clear)
+                    .then(if (beside) Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End)) else Modifier),
             ) {
                 SheetGround {
                     SheetHandle(drag)
@@ -199,6 +261,26 @@ fun BottomSheet(
         }
     }
 }
+
+/** Everything but [hole], which a layer cut to this gives no touches of. */
+private data class AllBut(private val hole: Rect) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val all = Rect(Offset.Zero, size)
+        if (hole.isEmpty) return Outline.Rectangle(all)
+        return Outline.Generic(Path.combine(PathOperation.Difference, Path().apply { addRect(all) }, Path().apply { addRect(hole) }))
+    }
+}
+
+/** How much of the width a tall sheet takes with the phone on its side, and the most. */
+private const val PANEL_SHARE = 0.55f
+private val PANEL_MOST = 560.dp
+
+/** How wide a tall sheet is there. */
+@Composable
+private fun panelWidth(): Dp = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.width * PANEL_SHARE).toDp() }.coerceAtMost(PANEL_MOST)
+
+/** How far a sheet over the cover is from the bottom. */
+private val COVER_EDGE = 12.dp
 
 /** The bottom inset a sheet's content leaves under itself (the gesture area plus 6). */
 @Composable
@@ -241,15 +323,23 @@ internal const val TOAST_SAID_MS = 500L
  *
  * While a running value changes (see [Toasts.running]) the popup stays, its time starting over
  * with each change; screen readers read the newest value when the changes pause.
+ *
+ * With the phone on its side and Up next open it is in that panel, clear of Previous, Play and Next beside it. Over Lyrics
+ * it is on the side of the lines, clear of the buttons under the cover.
  */
 @Composable
 fun ToastHost(ui: Ui, bottom: Dp) {
-    ToastPopup(ui.toast, bottom, overSheet = ui.sheet != Sheet.None, dismiss = ui::dismissToast)
+    val beside = when {
+        ui.sheet == Sheet.Queue && queueBeside(ui) -> Modifier.width(panelWidth()).windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+        ui.lyricsOpen && heldSideways() -> Modifier.overLyricsLines()
+        else -> null
+    }
+    ToastPopup(ui.toast, bottom, overSheet = ui.sheet != Sheet.None, beside = beside, dismiss = ui::dismissToast)
 }
 
-/** [ToastHost]'s drawing of [t]; [dismiss] gets its id once it is done with. */
+/** [ToastHost]'s drawing of [t], in the part of the screen that [beside] is if it is not all of it; [dismiss] gets its id once it is done with. */
 @Composable
-internal fun ToastPopup(t: ToastMessage?, bottom: Dp, overSheet: Boolean, dismiss: (Long) -> Unit) {
+internal fun ToastPopup(t: ToastMessage?, bottom: Dp, overSheet: Boolean, beside: Modifier? = null, dismiss: (Long) -> Unit) {
     if (t == null) return
     val motion = LocalMotion.current
     val context = LocalContext.current
@@ -272,9 +362,10 @@ internal fun ToastPopup(t: ToastMessage?, bottom: Dp, overSheet: Boolean, dismis
     val shape = Ytm.corners.panel(if (material) 5 else 16)
     val glass = isGlass()
     val bottomAnim by animateFloatAsState(bottom.value, motion.moveTween(300), label = "toastBottom")
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize(), contentAlignment = if (beside != null) Alignment.BottomEnd else Alignment.BottomCenter) {
         Row(
-            Modifier.padding(start = 14.dp, end = 14.dp, bottom = bottomAnim.dp).fillMaxWidth().heightIn(min = 50.dp)
+            (beside ?: Modifier)
+                .padding(start = 14.dp, end = 14.dp, bottom = bottomAnim.dp).fillMaxWidth().heightIn(min = 50.dp)
                 .graphicsLayer {
                     alpha = shown.value
                     translationY = (1f - shown.value) * 16.dp.toPx()

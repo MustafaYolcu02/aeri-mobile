@@ -1,16 +1,26 @@
 package io.github.grapedjuice.ytmrs.ui.np
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -34,14 +44,19 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import io.github.grapedjuice.ytmrs.R
 import io.github.grapedjuice.ytmrs.player.PlayerState
 import io.github.grapedjuice.ytmrs.player.QueueView
 import io.github.grapedjuice.ytmrs.player.YtmServices
 import io.github.grapedjuice.ytmrs.ui.CoverSwipe
+import io.github.grapedjuice.ytmrs.ui.Icons
+import io.github.grapedjuice.ytmrs.ui.LyricsBeside
 import io.github.grapedjuice.ytmrs.ui.LyricsFade
+import io.github.grapedjuice.ytmrs.ui.LyricsIcon
 import io.github.grapedjuice.ytmrs.ui.LyricsScreen
 import io.github.grapedjuice.ytmrs.ui.PreviewShown
 import io.github.grapedjuice.ytmrs.ui.PreviewWhole
+import io.github.grapedjuice.ytmrs.ui.Sheet
 import io.github.grapedjuice.ytmrs.ui.UNSEEN
 import io.github.grapedjuice.ytmrs.ui.Ui
 import io.github.grapedjuice.ytmrs.ui.Ytm
@@ -49,8 +64,12 @@ import io.github.grapedjuice.ytmrs.ui.blockPointers
 import io.github.grapedjuice.ytmrs.ui.coverSwipe
 import io.github.grapedjuice.ytmrs.ui.glass.GlassOver
 import io.github.grapedjuice.ytmrs.ui.glass.glassSource
+import io.github.grapedjuice.ytmrs.ui.glass.isGlass
 import io.github.grapedjuice.ytmrs.ui.glass.rememberGlassLayer
+import io.github.grapedjuice.ytmrs.ui.lyrics.LyricDp
 import io.github.grapedjuice.ytmrs.ui.lyrics.LyricsAhead
+import io.github.grapedjuice.ytmrs.ui.lyricsBesideWidth
+import io.github.grapedjuice.ytmrs.ui.rememberLyricsKept
 import io.github.grapedjuice.ytmrs.ui.rememberSongLyrics
 import io.github.grapedjuice.ytmrs.ui.LocalMotion
 import io.github.grapedjuice.ytmrs.ui.windowWidth
@@ -67,6 +86,8 @@ private const val PREVIOUS_RESTARTS = 3_000L
  * It is laid out once, as big as the screen, and is a part of the [PlayerSheet], which cuts it to its
  * shape: on the way it only goes down with that shape's top edge and fades. While it is closed
  * ([awake] false) it may be kept ready, and then nothing in it goes on. [swipe] is the cover's.
+ *
+ * With the phone on its side ([heldSideways]) the cover is beside the title, the seek bar, the transport and the row.
  *
  * With a full-screen cover ([full]) the stage is given as [cover] and lies over the backdrop, under the parts.
  */
@@ -90,6 +111,19 @@ internal fun NowPlayingLayer(
     val player = ui.player
     val empty = state.mediaId == null
     val coverSeekSecs by YtmServices.get(LocalContext.current).playingPrefs.coverSeekSecs.collectAsState()
+    val sideways = heldSideways()
+    if (!sideways) SideEffect {
+        geo.lane = 0f
+        geo.lyricsCover = null
+    }
+    // On its side, Up next covers the controls: those for the song go under the cover meanwhile.
+    val thrown = geo.thrown
+    val aside = queueBeside(ui) && ui.sheet == Sheet.Queue
+    LaunchedEffect(sideways, aside) { if (sideways) thrown.fly(aside, motion) else thrown.land() }
+    if (aside) DisposableEffect(ui, thrown) {
+        ui.besideSheet = { thrown.landing }
+        onDispose { ui.besideSheet = { Rect.Zero } }
+    }
 
     Box(
         Modifier.fillMaxSize()
@@ -112,7 +146,7 @@ internal fun NowPlayingLayer(
             }.glassSource(under).then(if (full != null) Modifier.fullMelt(full, open = { ui.np.value }, lyrics = { ui.lyr.value }) else Modifier),
         )
         val song = rememberSongLyrics(ui, queue, up = awake)
-        if (awake) LyricsAhead(song, windowWidth())
+        if (awake) LyricsAhead(song, if (sideways) lyricsBesideWidth() + LyricDp.MARGIN.dp * 2 else windowWidth())
         val lyr = ui.lyr
         // Only at rest: kept while it flies, the cover would be recorded again in every frame.
         val resting by remember(ui) { derivedStateOf { ui.np.value >= 1f && ui.lyr.value == 0f } }
@@ -131,10 +165,17 @@ internal fun NowPlayingLayer(
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 }
                 // Inside what moves, so the cover's slot is measured where it is when open.
-                .onPlaced { root = it },
+                .onPlaced {
+                    root = it
+                    thrown.root = it
+                }
+                // Clear of the camera and the phone's buttons, whichever side they are on now.
+                .then(if (sideways) Modifier.windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars).only(WindowInsetsSides.Horizontal)) else Modifier),
         ) {
-            val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().coerceAtLeast(16.dp)
-            GlassOver(overCover) { TopBar(state, ui, queue, overCover = full?.on == true) }
+            val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            // With the buttons beside Up next, screen readers get to those alone: a tap on the rest closes it.
+            val besideUpNext = if (aside) Modifier.clearAndSetSemantics {} else Modifier
+            GlassOver(overCover) { Box(besideUpNext) { TopBar(state, ui, queue, overCover = full?.on == true) } }
             // The cover's place, centered in the room above the controls and never cut off, and the controls. The
             // title and the seek bar are lifted by a part of the room the cover leaves, the row of buttons stays
             // at the bottom, and the transport is in the middle between the times and that row.
@@ -142,7 +183,12 @@ internal fun NowPlayingLayer(
                 modifier = Modifier.weight(1f).fillMaxWidth().onPlaced { geo.controlsTop = it.positionInParent().y },
                 content = {
                     // A computer that is gone for the moment: its player goes gray until it is back.
-                    val dim = Modifier.graphicsLayer { alpha = if (state.computer?.connected == false) 0.45f else 1f }
+                    // No layer otherwise: screen readers leave out what is in one that Up next covers, and so the buttons that left it.
+                    val dim = if (state.computer?.connected != false) Modifier else Modifier.graphicsLayer {
+                        alpha = 0.45f
+                        // A layer of its own would cut off the buttons that leave it.
+                        if (sideways) compositingStrategy = CompositingStrategy.ModulateAlpha
+                    }
                     val jump = rememberSongJump(player, state, seekHold)
                     val fullCover = full?.on == true
                     val coverTouch = Modifier.coverSwipe(ui, queue, geo, swipe)
@@ -156,9 +202,9 @@ internal fun NowPlayingLayer(
                     Box(
                         Modifier
                             .onGloballyPositioned { slot -> root?.let { r -> if (r.isAttached) geo.bigCover = r.localBoundingBoxOf(slot, clipBounds = false) } }
-                            .then(if (!fullCover) coverTouch else Modifier),
+                            .then(if (!fullCover) coverTouch else Modifier).then(besideUpNext),
                     )
-                    Column(Modifier.padding(horizontal = 24.dp).fillMaxWidth().then(dim)) {
+                    Column(Modifier.padding(horizontal = 24.dp).fillMaxWidth().staysBehind(thrown).then(dim)) {
                         Meta(state, queue, ui, empty, song)
                         Spacer(
                             Modifier.height(16.dp).onGloballyPositioned { gap ->
@@ -170,7 +216,7 @@ internal fun NowPlayingLayer(
                     Column(Modifier.padding(horizontal = 24.dp).fillMaxWidth().then(dim)) {
                         Spacer(Modifier.height(TRANSPORT_GAP))
                         // With a full-screen cover, Next and Previous bring the cover in as a swipe would.
-                        Transport(state, ui, empty, jump, onSkipStart = { coverSeek?.clear() }) { step ->
+                        Transport(state, ui, empty, jump, thrown, onSkipStart = { coverSeek?.clear() }) { step ->
                             val target = if (step > 0) queue.next else queue.previous
                             // Previous a few seconds in goes back to the start of this song, and a jam's guest only asks.
                             val restarts = step < 0 && ui.player.positionMs() > PREVIOUS_RESTARTS
@@ -181,10 +227,12 @@ internal fun NowPlayingLayer(
                             }
                         }
                     }
-                    Column(Modifier.padding(horizontal = 24.dp)) {
-                        Spacer(Modifier.height(ROW_GAP))
+                    // Beside the controls it is under the cover, where Up next has the thrown buttons land: it takes no touches then.
+                    // The room at its sides is given below: as a padding that changes, its glass stays where it was once the phone is turned.
+                    Column(Modifier.staysBehind(thrown).then(if (aside) Modifier.outOfReach() else Modifier)) {
+                        if (!sideways) Spacer(Modifier.height(ROW_GAP))
                         Actions(ui, queue, empty, away = state.computer != null)
-                        Spacer(Modifier.height(navInset + 14.dp))
+                        if (!sideways) Spacer(Modifier.height(navInset.coerceAtLeast(16.dp) + 14.dp))
                     }
                     // A full-screen cover is swiped and double-tapped anywhere on it.
                     if (fullCover) Box(coverTouch) {
@@ -196,12 +244,15 @@ internal fun NowPlayingLayer(
                 },
             ) { measurables, constraints ->
                 val (slot, title, transport, actions) = measurables
+                if (sideways) return@Layout besideCover(slot, actions, listOf(title, transport), constraints, geo)
                 val width = constraints.maxWidth
                 val height = constraints.maxHeight
                 // One under the other, each with what those before it have left, as a column gives it out.
                 var left = height
+                val inset = 24.dp.roundToPx()
                 val (top, mid, bottom) = listOf(title, transport, actions).map { part ->
-                    part.measure(Constraints(minWidth = width, maxWidth = width, maxHeight = left)).also { left -= it.height }
+                    val wide = if (part === actions) (width - inset * 2).coerceAtLeast(0) else width
+                    part.measure(Constraints(minWidth = wide, maxWidth = wide, maxHeight = left)).also { left -= it.height }
                 }
                 val room = left
                 fun coverSide(room: Int) = minOf(width - 48.dp.roundToPx(), room - COVER_AIR.roundToPx()).coerceAtLeast(0)
@@ -224,7 +275,7 @@ internal fun NowPlayingLayer(
                     val gap = TRANSPORT_GAP.roundToPx()
                     val play = transportTop(room - up + times, rowAt + row, mid.height - gap, least = room - up + top.height + gap)
                     mid.place(0, play - gap)
-                    bottom.place(0, rowAt)
+                    bottom.place(inset, rowAt)
                 }
             }
         } }
@@ -241,7 +292,17 @@ internal fun NowPlayingLayer(
             },
         ) {
             val up by remember { derivedStateOf { p.value > 0.97f } }
-            GlassOver(under) { LyricsScreen(ui, state, queue, song, shown = ui.lyricsOpen && up) }
+            GlassOver(under) {
+                val shown = ui.lyricsOpen && up
+                val kept = rememberLyricsKept(song)
+                if (sideways) {
+                    LyricsBeside(ui, state, queue, song, shown, geo, kept) {
+                        LyricsIcon(Icons.ChevronDown, stringResource(R.string.close_lyrics), if (isGlass()) 40.dp else 44.dp) { ui.closeLyrics() }
+                    }
+                } else {
+                    LyricsScreen(ui, state, queue, song, shown, kept)
+                }
+            }
         }
     }
 }

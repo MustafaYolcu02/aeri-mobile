@@ -11,12 +11,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import io.github.grapedjuice.ytmrs.player.PlayerState
 import io.github.grapedjuice.ytmrs.player.QueueView
+import io.github.grapedjuice.ytmrs.ui.np.heldSideways
+import io.github.grapedjuice.ytmrs.ui.np.queueBeside
 import io.github.grapedjuice.ytmrs.ui.settings.NotesSheet
 
 /** Every sheet the app shows, over everything else. */
 @Composable
 fun Sheets(ui: Ui, state: PlayerState, queue: QueueView) {
-    BottomSheet(open = ui.sheet == Sheet.Queue, onDismiss = ui::closeAll, tall = true) { drag ->
+    BottomSheet(open = ui.sheet == Sheet.Queue, onDismiss = ui::closeAll, tall = true, beside = queueBeside(ui), through = { ui.besideSheet() }) { drag ->
         UpNext(ui, state, queue, drag)
     }
     // A song's menu opens over Up next when that is up, which stays open under it.
@@ -28,9 +30,6 @@ fun Sheets(ui: Ui, state: PlayerState, queue: QueueView) {
     }
     BottomSheet(open = ui.sheet == Sheet.Sleep, onDismiss = ui::closeSheet) { _ ->
         SleepOptions(ui)
-    }
-    BottomSheet(open = ui.sheet == Sheet.LyricsOptions, onDismiss = ui::closeSheet) { _ ->
-        LyricsOptionsSheet(ui, state)
     }
     BottomSheet(open = ui.sheet == Sheet.AddTo || ui.over == Sheet.AddTo, onDismiss = ui::closeSheet) { _ ->
         AddToPlaylistSheet(ui, ui.addTracks)
@@ -59,6 +58,15 @@ fun Sheets(ui: Ui, state: PlayerState, queue: QueueView) {
     BottomSheet(open = ui.sheet == Sheet.Notes, onDismiss = ui::closeSheet) { _ ->
         ui.notes?.let { NotesSheet(ui, it) }
     }
+    LyricsSheets(ui, state)
+}
+
+/** The options of the lyrics and what opens from them: all the sheets there are on [LyricsLandscape]. */
+@Composable
+internal fun LyricsSheets(ui: Ui, state: PlayerState) {
+    BottomSheet(open = ui.sheet == Sheet.LyricsOptions, onDismiss = ui::closeSheet, overCover = heldSideways()) { _ ->
+        LyricsOptionsSheet(ui, state)
+    }
     CustomSheets(ui)
 }
 
@@ -76,7 +84,7 @@ private fun CustomSheets(ui: Ui) {
         var ready by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { ready = true }
         val up = remember { { ui.isUp(s) } }
-        BottomSheet(open = ready && ui.isUp(s), onDismiss = ui::closeSheet, tall = s.tall) { drag ->
+        BottomSheet(open = ready && ui.isUp(s), onDismiss = ui::closeSheet, tall = s.tall, overCover = !s.tall && ui.lyricsOpen && heldSideways()) { drag ->
             CompositionLocalProvider(LocalSheetUp provides up) { s.content(this, drag) }
         }
     }
