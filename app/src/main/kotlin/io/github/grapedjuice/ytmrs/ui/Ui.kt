@@ -188,6 +188,10 @@ class Ui(
     /** Called once [addTracks] were given a playlist to go in. */
     internal var addDone: () -> Unit = {}
         private set
+
+    /** Bumped each time "Add to playlist" opens, so its picks start afresh even while closing. */
+    internal var addOpenings by mutableLongStateOf(0L)
+        private set
     var nameAsk by mutableStateOf<NameAsk?>(null)
         private set
     var choice by mutableStateOf<ChoiceMenu?>(null)
@@ -450,6 +454,7 @@ class Ui(
     fun addToPlaylist(tracks: List<Track>, added: () -> Unit = {}) {
         addTracks = tracks
         addDone = added
+        addOpenings++
         if (sheet == Sheet.Queue) over = Sheet.AddTo else sheet = Sheet.AddTo
     }
 

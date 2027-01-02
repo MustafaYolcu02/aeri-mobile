@@ -57,6 +57,11 @@
         <item quantity="one">%1$d çalma listesine eklendi</item>
         <item quantity="other">%1$d çalma listesine eklendi</item>
     </plurals>
+    <plurals name="toast_removed_from_playlists">
+        <item quantity="one">%1$d çalma listesinden kaldırıldı</item>
+        <item quantity="other">%1$d çalma listesinden kaldırıldı</item>
+    </plurals>
+    <string name="toast_playlists_updated">Çalma listeleri güncellendi</string>
     <string name="toast_all_in_playlists">Zaten bu çalma listelerinde</string>
     <string name="save_queue">Çalma listesi olarak kaydet</string>
     <string name="save_queue_title">Sırayı çalma listesi olarak kaydet</string>

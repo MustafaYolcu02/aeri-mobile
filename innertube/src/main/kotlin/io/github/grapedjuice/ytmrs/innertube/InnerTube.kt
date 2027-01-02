@@ -597,6 +597,13 @@ class InnerTube(
         return AccountParse.createdPlaylist(v) ?: throw IOException("YouTube Music did not return a playlist")
     }
 
+    /** The ids (without `"VL"`) of the account's playlists that already hold every one of [videoIds]. */
+    suspend fun playlistsContaining(videoIds: List<String>): Set<String> {
+        val ids = videoIds.distinct()
+        if (ids.isEmpty()) return emptySet()
+        return PlaylistEdit.containingIds(callSignedIn("playlist/get_add_to_playlist", PlaylistEdit.getAddToPlaylistBody(ids)))
+    }
+
     /** Adds songs to a playlist, leaving out the ones it has already. */
     suspend fun addToPlaylist(playlistId: String, videoIds: List<String>) {
         write("browse/edit_playlist", PlaylistEdit.addBody(playlistId, videoIds, Dedupe.Drop))

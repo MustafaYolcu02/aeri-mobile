@@ -37,6 +37,22 @@ fun Ui.addToChoices(choices: List<PlaylistChoice>, tracks: List<Track>) {
     }
 }
 
+/**
+ * Applies the playlist picks made in [AddToPlaylistSheet]: adds [tracks] to [toAdd] and takes them
+ * out of [toRemove], then says so. Adding alone goes through [addToChoices].
+ */
+fun Ui.applyPlaylistChanges(toAdd: List<PlaylistChoice>, toRemove: List<PlaylistChoice>, tracks: List<Track>) {
+    if (toRemove.isEmpty()) return addToChoices(toAdd, tracks)
+    library.applyPlaylistChanges(
+        toAdd, toRemove, tracks,
+        removeRemote = editor::planRemoveSongs,
+        onAdded = { choice ->
+            keepAdded(choice.id, tracks)
+            if (!choice.local) editor.refresh(choice.id)
+        },
+    ) { toast(it) }
+}
+
 /** Asks, then deletes [track] from the account's uploads; [done] runs once it is gone. */
 fun Ui.deleteUpload(track: Track, done: () -> Unit = {}) {
     if (track.uploadEntity == null) return

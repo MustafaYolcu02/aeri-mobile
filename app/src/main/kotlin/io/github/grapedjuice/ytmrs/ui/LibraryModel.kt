@@ -114,7 +114,10 @@ internal fun endsDeleting(e: Exception): Boolean = (e as? ApiError)?.status == 4
     uploadProblem(e) in setOf(UploadProblem.Offline, UploadProblem.SignedOut, UploadProblem.OtherAccount)
 
 /** Where a song can be added: a playlist on the phone or on the account. */
-data class PlaylistChoice(val id: String, val name: String, val local: Boolean)
+data class PlaylistChoice(val id: String, val name: String, val local: Boolean) {
+    /** [id] without YouTube Music's `"VL"` browse prefix. */
+    val key: String get() = id.removePrefix("VL")
+}
 
 /**
  * The library both ways: on the phone while signed out (likes, history, playlists), the
@@ -488,6 +491,28 @@ class LibraryModel(
         playlists.all.value.map { PlaylistChoice(it.id, it.name, true) }
     }
 
+    /** The keys of the phone's playlists that already hold every song in [songIds]. */
+    internal fun localContaining(songIds: Set<String>): Set<String> {
+        if (songIds.isEmpty()) return emptySet()
+        return playlists.all.value
+            .filter { p -> p.tracks.mapTo(HashSet()) { it.id }.containsAll(songIds) }
+            .mapTo(LinkedHashSet()) { it.id.removePrefix("VL") }
+    }
+
+    /** The keys of the account's playlists that already hold every song in [songIds]; null when that could not be read. */
+    internal suspend fun remoteContaining(songIds: List<String>): Set<String>? {
+        if (!account.signedIn || songIds.isEmpty()) return emptySet()
+        val asked = account.epoch.value
+        return try {
+            val found = io { api.playlistsContaining(songIds) }
+            if (account.signedIn && account.epoch.value == asked) found else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
      * Adds [t] to [to]; [done] gets the toast's words. On the account, a playlist that has the
      * song already adds nothing and [duplicate] is called instead, for the listener to choose
@@ -572,6 +597,95 @@ class LibraryModel(
             } catch (e: Exception) {
                 done(app.getString(AppModel.messageFor(e)))
             }
+        }
+    }
+
+    /**
+     * Adds [tracks] to [toAdd] and takes them out of [toRemove]; [removeRemote] begins an account
+     * removal and returns the work that sends it. [done] gets the toast's words.
+     */
+    internal fun applyPlaylistChanges(
+        toAdd: List<PlaylistChoice>,
+        toRemove: List<PlaylistChoice>,
+        tracks: List<Track>,
+        removeRemote: (playlistId: String, songIds: Set<String>) -> PlannedRemoval = { id, ids ->
+            PlannedRemoval({ io { api.removeFromPlaylist(id.removePrefix("VL"), ids.map { it to "" }) } })
+        },
+        onAdded: (PlaylistChoice) -> Unit = {},
+        done: (String) -> Unit,
+    ) {
+        val songs = tracks.distinctBy { it.id }
+        val songIds = songs.mapTo(LinkedHashSet()) { it.id }
+        if (songs.isEmpty() || (toAdd.isEmpty() && toRemove.isEmpty())) return
+        if (toRemove.isEmpty()) return addAll(toAdd, songs, onAdded, done)
+
+        var removedLists = 0
+        var removedSongs = 0
+        for (p in toAdd) if (p.local) playlists.addAll(p.id, songs)
+        for (p in toRemove) if (p.local) {
+            val n = playlists.removeSongs(p.id, songIds).size
+            if (n > 0) {
+                removedLists++
+                removedSongs = maxOf(removedSongs, n)
+            }
+        }
+        val remoteAdd = toAdd.filter { !it.local }
+        val remoteRemove = toRemove.filter { !it.local }.map { it to removeRemote(it.id, songIds) }
+
+        fun finish(why: Int?) {
+            if (why != null) {
+                done(app.getString(why))
+                return
+            }
+            done(
+                when {
+                    toAdd.isNotEmpty() -> app.getString(R.string.toast_playlists_updated)
+                    toRemove.size == 1 -> {
+                        val name = toRemove[0].name
+                        val n = if (toRemove[0].local && removedSongs > 0) removedSongs else songs.size
+                        if (songs.size == 1) app.getString(R.string.toast_removed_from_playlist, name)
+                        else app.resources.getQuantityString(R.plurals.toast_n_removed, n, n, name)
+                    }
+                    else -> {
+                        val n = removedLists.coerceAtLeast(1)
+                        app.resources.getQuantityString(R.plurals.toast_removed_from_playlists, n, n)
+                    }
+                },
+            )
+        }
+
+        if (remoteAdd.isEmpty() && remoteRemove.isEmpty()) {
+            finish(null)
+            return
+        }
+        scope.launch {
+            var why: Int? = null
+            try {
+                for (p in remoteAdd) {
+                    try {
+                        io { api.addToPlaylist(p.id, songs.map { it.id }, Dedupe.Drop) }
+                        onAdded(p)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        why = AppModel.messageFor(e)
+                    }
+                }
+                for ((_, plan) in remoteRemove) {
+                    try {
+                        plan.send()
+                        removedLists++
+                        removedSongs = maxOf(removedSongs, songs.size)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        why = AppModel.messageFor(e)
+                    }
+                }
+            } finally {
+                for ((_, plan) in remoteRemove) plan.abort()
+            }
+            finish(why)
         }
     }
 

@@ -26,6 +26,25 @@ class PlaylistEditTest {
     // ------------------------------------------------------------------ request bodies
 
     @Test
+    fun getAddToPlaylistAsksForTheVideosAndReadsOnlyPlaylistsHoldingAllOfThem() {
+        assertEquals(json("""{"videoIds":["v1","v2"]}"""), PlaylistEdit.getAddToPlaylistBody(listOf("v1", "v2")))
+        fun opt(id: String?, status: String?) = listOfNotNull(
+            id?.let { """"playlistId":"$it"""" },
+            status?.let { """"containsSelectedVideos":"$it"""" },
+        ).joinToString(",").let { """{"playlistAddToOptionRenderer":{$it}}""" }
+        val answer = json(
+            """{"contents":[
+            {"addToPlaylistRenderer":{"playlists":[${opt("VLPLall", "ALL")},${opt("PLsome", "SOME")},${opt("VLPLnone", "NONE")},${opt("VL", "ALL")}]}},
+            {"addToPlaylistRenderer":{"playlists":[${opt("PLplain", "ALL")},${opt("PLmissing", null)},${opt(null, "ALL")},{}]}}
+            ]}""",
+        )
+        assertEquals(setOf("PLall", "PLplain"), PlaylistEdit.containingIds(answer))
+        assertTrue(PlaylistEdit.containingIds(null).isEmpty())
+        assertTrue(PlaylistEdit.containingIds(json("""{}""")).isEmpty())
+        assertTrue(PlaylistEdit.containingIds(json("""{"contents":"unexpected"}""")).isEmpty())
+    }
+
+    @Test
     fun addAsksWithTheChosenDedupeOption() {
         val body = PlaylistEdit.addBody("VLPLabc", listOf("a", "b"), Dedupe.Check)
         assertEquals("PLabc", body["playlistId"].str)
@@ -168,6 +187,25 @@ class PlaylistEditTest {
         val api = InnerTube(http.client)
         api.account = Session("SAPISID=abc123", visitorData = "V")
         return api to http
+    }
+
+    @Test
+    fun playlistsContainingCallsTheSignedInEndpointAndSkipsEmptyInput(): Unit = runBlocking {
+        val body = """{"contents":[{"addToPlaylistRenderer":{"playlists":[
+            {"playlistAddToOptionRenderer":{"playlistId":"VLPL1","containsSelectedVideos":"ALL"}},
+            {"playlistAddToOptionRenderer":{"playlistId":"PL2","containsSelectedVideos":"SOME"}}
+        ]}}]}"""
+        val (api, http) = signedIn { 200 to body }
+        assertTrue(api.playlistsContaining(emptyList()).isEmpty())
+        assertEquals(0, http.sent("playlist/get_add_to_playlist"))
+
+        assertEquals(setOf("PL1"), api.playlistsContaining(listOf("v1", "v2", "v1")))
+        val req = http.requests.single { it.url.encodedPath == "/youtubei/v1/playlist/get_add_to_playlist" }
+        assertTrue(req.bodyText().contains(""""videoIds":["v1","v2"]"""))
+        assertTrue(req.header("Authorization")!!.startsWith("SAPISIDHASH"))
+
+        api.account = null
+        assertFailsWith<NotSignedIn> { api.playlistsContaining(listOf("v1")) }
     }
 
     @Test

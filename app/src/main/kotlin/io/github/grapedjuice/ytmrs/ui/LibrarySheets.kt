@@ -57,18 +57,43 @@ import io.github.grapedjuice.ytmrs.ui.np.lowWindow
 
 /**
  * "Add to playlist": New playlist first, then the playlists songs can go into (the phone's, or
- * the account's while signed in). A tap adds to that one; the circles at the rows' ends pick
- * several first.
+ * the account's while signed in), checked where every song is in them already. A tap on an
+ * unchecked row adds to that one; the circles at the rows' ends (or tapping a checked row) pick
+ * changes to save together.
  */
 @Composable
 fun AddToPlaylistSheet(ui: Ui, tracks: List<Track>) {
     val local by ui.library.playlists.all.collectAsState()
     val remote by ui.library.remote.collectAsState()
-    val choices = remember(local, remote) { ui.library.choices() }
-    var picked by remember { mutableStateOf(emptySet<String>()) }
-    val add = { to: List<PlaylistChoice> ->
+    val signedIn = ui.library.signedIn
+    val choices = remember(local, remote, signedIn) { ui.library.choices() }
+    val songIds = remember(tracks) { tracks.mapTo(LinkedHashSet()) { it.id } }
+    val session = ui.addOpenings
+    val start = remember(songIds, signedIn, session) { if (signedIn) emptySet() else ui.library.localContaining(songIds) }
+    var initial by remember(songIds, signedIn, session) { mutableStateOf(start) }
+    var picked by remember(songIds, signedIn, session) { mutableStateOf(start) }
+    var touched by remember(songIds, signedIn, session) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(songIds, signedIn, session) {
+        if (songIds.isEmpty()) return@LaunchedEffect
+        val found = if (signedIn) {
+            ui.library.remoteContaining(songIds.toList()) ?: return@LaunchedEffect
+        } else if (!ui.library.playlists.loaded.isCompleted) {
+            ui.library.playlists.loaded.await()
+            ui.library.localContaining(songIds)
+        } else {
+            return@LaunchedEffect
+        }
+        initial = found
+        picked = (picked intersect touched) + (found - touched)
+    }
+    val addedIds = picked - initial
+    val removedIds = initial - picked
+    val toAdd = choices.filter { it.key in addedIds }
+    val toRemove = choices.filter { it.key in removedIds }
+    val hasChanges = toAdd.isNotEmpty() || toRemove.isNotEmpty()
+    val quickAdd = { p: PlaylistChoice ->
         ui.closeSheet()
-        ui.addToChoices(to, tracks)
+        ui.addToChoices(listOf(p), tracks)
         ui.addDone()
     }
     Column(Modifier.padding(bottom = sheetBottom())) {
@@ -80,22 +105,37 @@ fun AddToPlaylistSheet(ui: Ui, tracks: List<Track>) {
                 ui.addDone()
             }
             Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(Ytm.line))
-            if (ui.library.signedIn && remote.playlists is Load.Loading) Loading()
-            if (choices.isEmpty() && !(ui.library.signedIn && remote.playlists is Load.Loading)) {
+            if (signedIn && remote.playlists is Load.Loading) Loading()
+            if (choices.isEmpty() && !(signedIn && remote.playlists is Load.Loading)) {
                 Text(
                     stringResource(R.string.no_playlists_yet), color = Ytm.dim, fontSize = 14.sp,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                 )
             }
             for (p in choices) {
-                val on = p.id in picked
-                val pick = { picked = if (on) picked - p.id else picked + p.id }
-                MenuItem(Icons.ListMusic, p.name, trailing = { PlaylistPick(p.name, on, pick) }) { if (picked.isEmpty()) add(listOf(p)) else pick() }
+                val key = p.key
+                val on = key in picked
+                val pick = {
+                    touched = touched + key
+                    picked = if (on) picked - key else picked + key
+                }
+                MenuItem(Icons.ListMusic, p.name, trailing = { PlaylistPick(p.name, on, pick) }) {
+                    if (hasChanges || on) pick() else quickAdd(p)
+                }
             }
         }
-        if (picked.isNotEmpty()) {
+        if (hasChanges) {
+            val label = if (toAdd.isNotEmpty() && toRemove.isEmpty()) {
+                pluralString(R.plurals.add_to_n_playlists, toAdd.size, toAdd.size)
+            } else {
+                stringResource(R.string.save)
+            }
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp), horizontalArrangement = Arrangement.End) {
-                SheetButton(pluralString(R.plurals.add_to_n_playlists, picked.size, picked.size), filled = true, enabled = true) { add(choices.filter { it.id in picked }) }
+                SheetButton(label, filled = true, enabled = true) {
+                    ui.closeSheet()
+                    ui.applyPlaylistChanges(toAdd, toRemove, tracks)
+                    ui.addDone()
+                }
             }
         }
     }

@@ -208,12 +208,14 @@ class PageData(
         return make().also { cache[key] = it }
     }
 
-    /** The page of a playlist that is on screen now; null when it isn't. */
-    fun shownPlaylist(id: String): PagedSource<PlaylistPage, Track>? {
+    /** The kept page of a playlist, on screen or not; null when none is in memory. */
+    internal fun loadedPlaylist(id: String): PagedSource<PlaylistPage, Track>? {
         @Suppress("UNCHECKED_CAST")
-        val src = cache["playlist:${id.removePrefix("VL")}"] as PagedSource<PlaylistPage, Track>?
-        return src?.takeIf { it.shown }
+        return cache["playlist:${id.removePrefix("VL")}"] as PagedSource<PlaylistPage, Track>?
     }
+
+    /** The page of a playlist that is on screen now; null when it isn't. */
+    fun shownPlaylist(id: String): PagedSource<PlaylistPage, Track>? = loadedPlaylist(id)?.takeIf { it.shown }
 
     /** Drops a playlist's kept page, so opening it asks again. One that may be on screen is for [PlaylistEditor.refresh]. */
     fun forgetPlaylist(id: String) {

@@ -58,6 +58,11 @@
         <item quantity="one">Added to %1$d playlist</item>
         <item quantity="other">Added to %1$d playlists</item>
     </plurals>
+    <plurals name="toast_removed_from_playlists">
+        <item quantity="one">Removed from %1$d playlist</item>
+        <item quantity="other">Removed from %1$d playlists</item>
+    </plurals>
+    <string name="toast_playlists_updated">Playlists updated</string>
     <string name="toast_all_in_playlists">Already in those playlists</string>
     <string name="save_queue">Save as playlist</string>
     <string name="save_queue_title">Save the queue as a playlist</string>

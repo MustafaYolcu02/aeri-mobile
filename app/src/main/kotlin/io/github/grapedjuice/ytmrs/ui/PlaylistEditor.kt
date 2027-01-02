@@ -24,6 +24,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** An account playlist removal whose page edit has begun, with [send] to finish it and [abort] if never sent. */
+internal class PlannedRemoval(val send: suspend () -> Unit, val abort: () -> Unit = {})
+
 /**
  * Changes to the signed-in account's playlists and library: a song taken out of a playlist,
  * moved in it, its name and description, its deletion, and saving an album or a playlist.
@@ -120,6 +123,46 @@ class PlaylistEditor(
         change(p, ListEdit.RemoveAll(gone.mapTo(HashSet()) { PlaylistPaging.key(it) }), -gone.size.toLong(), onError) {
             api.removeFromPlaylist(id(playlistId), gone.map { it.id to it.setVideoId.orEmpty() })
         }
+    }
+
+    /**
+     * Begins taking every song in [songIds] out of [playlistId]: at once on its page when loaded, and
+     * returns the work that sends the change to YouTube Music (putting the rows back if it refuses).
+     */
+    internal fun planRemoveSongs(playlistId: String, songIds: Set<String>): PlannedRemoval {
+        if (songIds.isEmpty()) return PlannedRemoval({})
+        val pid = id(playlistId)
+        val actions = songIds.map { it to "" }
+        val src = pages.loadedPlaylist(pid)
+        val ready = (src?.state?.value as? Load.Ready)?.value
+        if (src == null || ready == null) {
+            return PlannedRemoval({
+                io { api.removeFromPlaylist(pid, actions) }
+                refresh(pid)
+            })
+        }
+        val p = open[pid]?.takeIf { it.src === src } ?: Open(src).also { open[pid] = it }
+        val keys = ready.items.filter { it.id in songIds }.mapTo(HashSet()) { PlaylistPaging.key(it) }
+        val edit = ListEdit.RemoveAll(keys).takeIf { keys.isNotEmpty() }
+        val count = keys.size.toLong()
+        fun show(by: Long, items: (List<Track>) -> List<Track>) =
+            p.src.update { it.copy(items = items(it.items), head = it.head.copy(count = it.head.count?.plus(by)?.coerceAtLeast(0))) }
+        if (edit != null) show(-count) { p.edits.begin(it, edit) }
+        var ran = false
+        return PlannedRemoval(
+            send = {
+                ran = true
+                try {
+                    p.turn.withLock { io { api.removeFromPlaylist(pid, actions) } }
+                    if (edit != null) p.edits.done(edit)
+                    if (ready.token != null) refresh(pid)
+                } catch (e: Throwable) {
+                    if (edit != null) show(count) { p.edits.refused(it, edit) }
+                    throw e
+                }
+            },
+            abort = { if (!ran && edit != null) show(count) { p.edits.refused(it, edit) } },
+        )
     }
 
     /** Moves the song at [from] to [to] (both places in the list as it is); a refusal puts it back. */

@@ -3,6 +3,7 @@ package io.github.grapedjuice.ytmrs.innertube
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -30,6 +31,19 @@ object PlaylistEdit {
         put("playlistId", id(playlistId))
         put("actions", JsonArray(actions))
     }
+
+    /** Asks which of the account's playlists already hold [videoIds] (`playlist/get_add_to_playlist`). */
+    fun getAddToPlaylistBody(videoIds: List<String>): JsonObject = buildJsonObject {
+        put("videoIds", JsonArray(videoIds.map { JsonPrimitive(it) }))
+    }
+
+    /** The ids (without `"VL"`) of the playlists in `get_add_to_playlist`'s answer that hold every asked-about song. */
+    fun containingIds(answer: JsonElement?): Set<String> = answer["contents"].items
+        .flatMap { it["addToPlaylistRenderer"]["playlists"].items }
+        .mapNotNullTo(LinkedHashSet()) { item ->
+            val opt = item["playlistAddToOptionRenderer"]
+            opt["playlistId"].str?.let(::id)?.takeIf { it.isNotEmpty() && opt["containsSelectedVideos"].str == "ALL" }
+        }
 
     /** Adds [videoIds] to the playlist. */
     fun addBody(playlistId: String, videoIds: List<String>, dedupe: Dedupe): JsonObject = edit(
