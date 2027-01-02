@@ -79,4 +79,70 @@ class ToastsTest {
         now.act!!()
         assertEquals(true, undone)
     }
+
+    @Test
+    fun onGoneFiresOnceOnDismissAndIgnoresStaleId() {
+        var gone = 0
+        toasts.toast("Removed", undo = {}, onGone = { gone++ })
+        val id = now.id
+        toasts.dismiss(id - 1)
+        assertEquals(0, gone)
+        toasts.dismiss(id)
+        assertEquals(1, gone)
+        assertNull(toasts.now)
+        toasts.dismiss(id)
+        assertEquals(1, gone)
+    }
+
+    @Test
+    fun onGoneFiresOnceOnReplacementAfterNowChanges() {
+        var gone = 0
+        toasts.toast("First", undo = {}, onGone = {
+            gone++
+            // A re-entrant toast (such as an error from a committed removal) must not be overwritten.
+            toasts.toast("Error")
+        })
+        toasts.toast("Second", undo = {})
+        assertEquals(1, gone)
+        assertEquals("Error", now.text)
+    }
+
+    @Test
+    fun onGoneFiresWhenReplacedByLabeledButtonToast() {
+        var gone = 0
+        toasts.toast("Removed", undo = {}, onGone = { gone++ })
+        toasts.toast("Signed out", R.string.sign_in) {}
+        assertEquals(1, gone)
+        assertEquals("Signed out", now.text)
+    }
+
+    @Test
+    fun onGoneFiresOnceOnFlush() {
+        var gone = 0
+        toasts.toast("Removed", undo = {}, onGone = { gone++ })
+        toasts.flush()
+        assertEquals(1, gone)
+        assertNull(toasts.now)
+        toasts.flush()
+        assertEquals(1, gone)
+    }
+
+    @Test
+    fun runningValueDoesNotFireOnGoneOfActionToast() {
+        var gone = 0
+        toasts.toast("Removed", undo = {}, onGone = { gone++ })
+        toasts.running("50%", "volume")
+        assertEquals("Removed", now.text)
+        assertEquals(0, gone)
+    }
+
+    @Test
+    fun undoRunsBeforeDismissOnGone() {
+        val events = mutableListOf<String>()
+        toasts.toast("Removed", undo = { events += "undo" }, onGone = { events += "gone" })
+        val t = now
+        t.act!!()
+        toasts.dismiss(t.id)
+        assertEquals(listOf("undo", "gone"), events)
+    }
 }

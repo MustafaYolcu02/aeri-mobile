@@ -40,10 +40,14 @@ class PlaylistEditor(
 
     private fun id(playlistId: String) = playlistId.removePrefix("VL")
 
+    /** A deferred removal waiting on the Undo toast: [undo] restores it; [commit] sends it once. */
+    internal class PendingRemoval(val count: Int, val undo: () -> Unit, val commit: () -> Unit)
+
     /** A playlist page being edited: its edits still waiting, and their turns (one request at a time, in order). */
     private class Open(val src: PagedSource<PlaylistPage, Track>) {
         val edits = PlaylistEdits<Track> { PlaylistPaging.key(it) }
         val turn = Mutex()
+        val pending = ArrayList<() -> Unit>()
     }
 
     private val open = HashMap<String, Open>()
@@ -65,11 +69,21 @@ class PlaylistEditor(
         return open[id]?.takeIf { it.src === src } ?: Open(src).also { open[id] = it }
     }
 
+    private fun show(p: Open, by: Long, items: (List<Track>) -> List<Track>) =
+        p.src.update { it.copy(items = items(it.items), head = it.head.copy(count = it.head.count?.plus(by)?.coerceAtLeast(0))) }
+
+    /** Sends any deferred removals still waiting on [pid]'s Undo toast, before another edit or reload. */
+    private fun flushPending(pid: String) {
+        val p = open[pid] ?: return
+        if (p.pending.isEmpty()) return
+        val jobs = p.pending.toList()
+        p.pending.clear()
+        for (job in jobs) job()
+    }
+
     /** Shows [edit] at once and sends it in its turn; refused, it alone is undone and [onError] hears why. */
     private fun change(p: Open, edit: ListEdit, count: Long, onError: (Int) -> Unit, send: suspend () -> Unit) {
-        fun show(by: Long, items: (List<Track>) -> List<Track>) =
-            p.src.update { it.copy(items = items(it.items), head = it.head.copy(count = it.head.count?.plus(by)?.coerceAtLeast(0))) }
-        show(count) { p.edits.begin(it, edit) }
+        show(p, count) { p.edits.begin(it, edit) }
         scope.launch {
             try {
                 p.turn.withLock { io { send() } }
@@ -77,10 +91,46 @@ class PlaylistEditor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                show(-count) { p.edits.refused(it, edit) }
+                show(p, -count) { p.edits.refused(it, edit) }
                 onError(AppModel.messageFor(e))
             }
         }
+    }
+
+    /**
+     * Hides [edit] at once without sending it yet; [PendingRemoval.undo] puts it back locally with
+     * no request, while [PendingRemoval.commit] sends it once on [Open.turn].
+     */
+    private fun deferRemoval(p: Open, edit: ListEdit, count: Int, onError: (Int) -> Unit, send: suspend () -> Unit): PendingRemoval {
+        show(p, -count.toLong()) { p.edits.begin(it, edit) }
+        var settled = false
+        lateinit var commit: () -> Unit
+        commit = {
+            if (!settled) {
+                settled = true
+                p.pending.remove(commit)
+                scope.launch {
+                    try {
+                        p.turn.withLock { io { send() } }
+                        p.edits.done(edit)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        show(p, count.toLong()) { p.edits.refused(it, edit) }
+                        onError(AppModel.messageFor(e))
+                    }
+                }
+            }
+        }
+        val undo = {
+            if (!settled) {
+                settled = true
+                p.pending.remove(commit)
+                show(p, count.toLong()) { p.edits.refused(it, edit) }
+            }
+        }
+        p.pending += commit
+        return PendingRemoval(count, undo, commit)
     }
 
     /**
@@ -89,6 +139,7 @@ class PlaylistEditor(
      */
     fun refresh(playlistId: String) {
         val pid = id(playlistId)
+        flushPending(pid)
         val src = pages.shownPlaylist(pid) ?: return pages.forgetPlaylist(pid)
         if (src.state.value is Load.Failed) return src.load()
         val p = opened(pid)
@@ -111,6 +162,18 @@ class PlaylistEditor(
         change(p, ListEdit.Remove(key), -1, onError) { api.removeFromPlaylist(id(playlistId), listOf(track.id to track.setVideoId.orEmpty())) }
     }
 
+    /** Takes [track] out of the page at once, waiting to tell YouTube Music until [PendingRemoval.commit] runs. */
+    internal fun removeUndoable(playlistId: String, track: Track, onError: (Int) -> Unit): PendingRemoval? {
+        val pid = id(playlistId)
+        val p = opened(pid)
+        val items = (p.src.state.value as? Load.Ready)?.value?.items ?: return null
+        val key = PlaylistPaging.key(track)
+        if (items.none { PlaylistPaging.key(it) == key }) return null
+        return deferRemoval(p, ListEdit.Remove(key), 1, onError) {
+            api.removeFromPlaylist(pid, listOf(track.id to track.setVideoId.orEmpty()))
+        }
+    }
+
     /** Takes all of [tracks] out in one request; refused, all of them are put back. */
     fun removeAll(playlistId: String, tracks: List<Track>, onError: (Int) -> Unit) {
         val p = opened(id(playlistId))
@@ -122,9 +185,23 @@ class PlaylistEditor(
         }
     }
 
+    /** Takes all of [tracks] out of the page at once, waiting to tell YouTube Music until [PendingRemoval.commit] runs. */
+    internal fun removeAllUndoable(playlistId: String, tracks: List<Track>, onError: (Int) -> Unit): PendingRemoval? {
+        val pid = id(playlistId)
+        val p = opened(pid)
+        val there = (p.src.state.value as? Load.Ready)?.value?.items?.mapTo(HashSet()) { PlaylistPaging.key(it) } ?: return null
+        val gone = tracks.filter { PlaylistPaging.key(it) in there }.distinctBy { PlaylistPaging.key(it) }
+        if (gone.isEmpty()) return null
+        return deferRemoval(p, ListEdit.RemoveAll(gone.mapTo(HashSet()) { PlaylistPaging.key(it) }), gone.size, onError) {
+            api.removeFromPlaylist(pid, gone.map { it.id to it.setVideoId.orEmpty() })
+        }
+    }
+
     /** Moves the song at [from] to [to] (both places in the list as it is); a refusal puts it back. */
     fun move(playlistId: String, from: Int, to: Int, onError: (Int) -> Unit) {
-        val p = opened(id(playlistId))
+        val pid = id(playlistId)
+        flushPending(pid)
+        val p = opened(pid)
         val items = (p.src.state.value as? Load.Ready)?.value?.items ?: return
         val moved = items.getOrNull(from) ?: return
         val set = moved.setVideoId ?: return
@@ -133,7 +210,7 @@ class PlaylistEditor(
         // Just before the entry that now follows it, or at the end.
         val next = after.getOrNull(to + 1)
         val edit = ListEdit.Move(PlaylistPaging.key(moved), next?.let { PlaylistPaging.key(it) }, after.getOrNull(to - 1)?.let { PlaylistPaging.key(it) })
-        change(p, edit, 0, onError) { api.moveInPlaylist(id(playlistId), set, next?.setVideoId) }
+        change(p, edit, 0, onError) { api.moveInPlaylist(pid, set, next?.setVideoId) }
     }
 
     /**
@@ -192,13 +269,15 @@ class PlaylistEditor(
      */
     fun delete(playlistId: String, done: (Boolean) -> Unit) {
         val pid = id(playlistId)
+        flushPending(pid)
+        val turn = open[pid]?.turn
         library.editRemote { lib ->
             val l = lib.playlists as? Load.Ready ?: return@editRemote lib
             lib.copy(playlists = Load.Ready(l.value.filter { (it.target as? Target.Playlist)?.id?.removePrefix("VL") != pid }))
         }
         scope.launch {
             val ok = try {
-                io { api.deletePlaylist(pid) }
+                if (turn != null) turn.withLock { io { api.deletePlaylist(pid) } } else io { api.deletePlaylist(pid) }
                 true
             } catch (e: CancellationException) {
                 throw e

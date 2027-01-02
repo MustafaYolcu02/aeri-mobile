@@ -64,17 +64,17 @@ fun Ui.deleteUploads(tracks: List<Track>) {
     })
 }
 
-/** Takes [track] out of the account's playlist [playlistId] ([name]): gone from the page at once, and put back if YouTube Music refuses. */
+/** Takes [track] out of the account's playlist [playlistId] ([name]): gone from the page at once, and sent when the toast goes unless Undo is tapped. */
 fun Ui.removeFromPlaylist(playlistId: String, name: String, track: Track) {
-    editor.remove(playlistId, track) { toast(string(it)) }
-    toast(string(R.string.toast_removed_from_playlist, name))
+    val pending = editor.removeUndoable(playlistId, track) { toast(string(it)) } ?: return
+    toast(string(R.string.toast_removed_from_playlist, name), undo = pending.undo, onGone = pending.commit)
 }
 
 /** The same for several songs, in as few requests as that takes. */
 fun Ui.removeFromPlaylist(playlistId: String, name: String, tracks: List<Track>) {
     if (tracks.isEmpty()) return
-    editor.removeAll(playlistId, tracks) { toast(string(it)) }
-    toast(plural(R.plurals.toast_n_removed, tracks.size, tracks.size, name))
+    val pending = editor.removeAllUndoable(playlistId, tracks) { toast(string(it)) } ?: return
+    toast(plural(R.plurals.toast_n_removed, pending.count, pending.count, name), undo = pending.undo, onGone = pending.commit)
 }
 
 /** The Edit playlist sheet for one of the account's playlists. */

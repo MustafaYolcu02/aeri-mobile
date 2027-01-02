@@ -434,6 +434,11 @@ class Ui(
         toasts.toast(text, undo)
     }
 
+    /** Shows an Undo toast and runs [onGone] once when it leaves (timed out, replaced, or flushed). */
+    fun toast(text: String, undo: () -> Unit, onGone: () -> Unit) {
+        toasts.toast(text, undo, onGone)
+    }
+
     /** The same with another button than Undo: [label] on it, and what it does. */
     fun toast(text: String, @StringRes label: Int, act: () -> Unit) {
         toasts.toast(text, label, act)
@@ -441,6 +446,10 @@ class Ui(
 
     fun dismissToast(id: Long) {
         toasts.dismiss(id)
+    }
+
+    internal fun flushToast() {
+        toasts.flush()
     }
 
     /** Opens "Add to playlist" for [track] (over Up next when that is up). */

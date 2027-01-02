@@ -21,6 +21,7 @@ class ToastMessage(
     @param:StringRes val label: Int = R.string.undo,
     val topic: String? = null,
     val popup: Long = id,
+    val onGone: (() -> Unit)? = null,
 )
 
 /** The message at the bottom, one at a time. */
@@ -31,12 +32,23 @@ internal class Toasts {
     private var ids = 0L
 
     fun toast(text: String, undo: (() -> Unit)? = null) {
+        val old = now
         now = ToastMessage(++ids, text, undo)
+        old?.onGone?.invoke()
+    }
+
+    /** A toast with an Undo button and [onGone] called once when it leaves (timed out, replaced, or flushed). */
+    fun toast(text: String, undo: () -> Unit, onGone: () -> Unit) {
+        val old = now
+        now = ToastMessage(++ids, text, undo, onGone = onGone)
+        old?.onGone?.invoke()
     }
 
     /** The same with another button than Undo: [label] on it, and what it does. */
     fun toast(text: String, @StringRes label: Int, act: () -> Unit) {
+        val old = now
         now = ToastMessage(++ids, text, act, label)
+        old?.onGone?.invoke()
     }
 
     /**
@@ -60,6 +72,17 @@ internal class Toasts {
     suspend fun follow(notices: Flow<Notice>, context: Context) = notices.collect { say(it, it.words(context)) }
 
     fun dismiss(id: Long) {
-        if (now?.id == id) now = null
+        if (now?.id == id) {
+            val gone = now?.onGone
+            now = null
+            gone?.invoke()
+        }
+    }
+
+    /** Clears the current toast and runs its [ToastMessage.onGone], if any. */
+    fun flush() {
+        val gone = now?.onGone
+        now = null
+        gone?.invoke()
     }
 }

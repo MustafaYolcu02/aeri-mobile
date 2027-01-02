@@ -1,5 +1,7 @@
 package io.github.grapedjuice.ytmrs.ui
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.activity.BackEventCompat
 import androidx.compose.animation.core.animateFloatAsState
@@ -471,6 +473,7 @@ private fun AppContent(model: AppModel, player: PlayerController, state: PlayerS
                 ui.floatingPlay -> dockHeight + 8.dp + 58.dp - (if (hideDock && !motion.value.still) DOCK_DROP else 0.dp)
                 else -> dockHeight + 8.dp - (if (hideDock && !motion.value.still) DOCK_DROP else 0.dp)
             }
+            LifecycleEventEffect(Lifecycle.Event.ON_STOP) { ui.flushToast() }
             ToastHost(ui, toastBottom)
         }
         LookVeil(theme)
