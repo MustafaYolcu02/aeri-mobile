@@ -67,6 +67,11 @@ data class PlayerState(
      * headset): the player does not push its position, so what shows it reads it again on this.
      */
     val jumps: Int = 0,
+    /**
+     * Counts up when the current song changes, restarts by Repeat One, or runs out: lets UI notice
+     * a new play or song end even when [mediaId] stays the same.
+     */
+    val turns: Int = 0,
     /** All this is of the player on this computer, and not of the phone's own. */
     val computer: ShownComputer? = null,
 )
@@ -352,11 +357,20 @@ class PlayerController(context: Context) {
     private fun guestJump(index: Int) = services.jam.guestJump(index)
 
     private var jumps = 0
+    private var turns = 0
 
     private val listener = object : Player.Listener {
         // Comes before the onEvents that publishes it.
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (isJump(reason)) jumps++
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            turns++
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) turns++
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
@@ -879,6 +893,7 @@ class PlayerController(context: Context) {
             shuffle = player.shuffleModeEnabled,
             repeatMode = player.repeatMode,
             jumps = jumps,
+            turns = turns,
         )
     }
 
